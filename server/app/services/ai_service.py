@@ -195,7 +195,7 @@ def _score_product(clause_tokens: List[str], clause_text: str, product: Product)
     return score
 
 
-def parse_voice_to_bill(transcript: str, db: Session) -> Dict[str, Any]:
+def parse_voice_to_bill(transcript: str, db: Session, owner_id: Optional[int] = None) -> Dict[str, Any]:
     """
     Parses natural spoken voice transcripts (Hindi, Hinglish, English) into
     structured bill line items, payment mode, customer, and totals.
@@ -212,11 +212,17 @@ def parse_voice_to_bill(transcript: str, db: Session) -> Dict[str, Any]:
         payment_mode = "Cash"
 
     # 2. Detect Customer Name
-    customers = db.query(Customer).all()
+    cust_q = db.query(Customer)
+    if owner_id is not None:
+        cust_q = cust_q.filter(Customer.owner_id == owner_id)
+    customers = cust_q.all()
     detected_customer, customer_name, item_text = _detect_customer(text_lower, customers)
 
     # 3. Clause-based Product Matching against Inventory
-    products = db.query(Product).all()
+    prod_q = db.query(Product)
+    if owner_id is not None:
+        prod_q = prod_q.filter(Product.owner_id == owner_id)
+    products = prod_q.all()
     clauses = _split_into_clauses(item_text)
     if not clauses:
         clauses = [item_text]
@@ -365,7 +371,7 @@ def parse_khata_sheet(file_name: str, db: Session) -> Dict[str, Any]:
     }
 
 
-def answer_store_query(query: str, db: Session) -> Dict[str, Any]:
+def answer_store_query(query: str, db: Session, owner_id: Optional[int] = None) -> Dict[str, Any]:
     """
     Natural Language Business Q&A (Speech-to-SQL & Assistant Copilot)
     Answers questions about profits, sales, dead stock, expiry, and pending khata.
@@ -376,7 +382,10 @@ def answer_store_query(query: str, db: Session) -> Dict[str, Any]:
 
     # 1. Expiry
     if re.search(r"\b(expiry|expire|expired|kharab)\b", q_lower):
-        products = db.query(Product).all()
+        prod_q = db.query(Product)
+        if owner_id is not None:
+            prod_q = prod_q.filter(Product.owner_id == owner_id)
+        products = prod_q.all()
         expiring = [
             p for p in products
             if p.stock > 0 and p.expiry_date and (p.expiry_date - today).days <= 15
@@ -390,8 +399,11 @@ def answer_store_query(query: str, db: Session) -> Dict[str, Any]:
 
     # 2. Dead stock or low stock (checked before khata so "khatam" never collides with "khata")
     if re.search(r"\b(dead\s*stock|low\s*stock|stock|khatam|reorder|out\s*of\s*stock)\b", q_lower):
-        low_stock = db.query(Product).filter(Product.stock <= Product.min_stock).all()
-        dead_stock = get_dead_stock_products(db, now=now)
+        low_q = db.query(Product).filter(Product.stock <= Product.min_stock)
+        if owner_id is not None:
+            low_q = low_q.filter(Product.owner_id == owner_id)
+        low_stock = low_q.all()
+        dead_stock = get_dead_stock_products(db, now=now, owner_id=owner_id)
         names = ", ".join(f"{p.name} ({p.stock} {p.unit})" for p in low_stock[:4]) or "None"
         return {
             "reply": f"{len(low_stock)} items low stock par hain ({names}) aur {len(dead_stock)} items dead stock me hain. Reorder list use karke stock update karein.",
@@ -401,7 +413,10 @@ def answer_store_query(query: str, db: Session) -> Dict[str, Any]:
 
     # 3. Udhaar / Khata
     if re.search(r"\b(udhaar|udhar|khata|baaki|pending|debt|credit)\b", q_lower):
-        customers = db.query(Customer).all()
+        cust_q = db.query(Customer)
+        if owner_id is not None:
+            cust_q = cust_q.filter(Customer.owner_id == owner_id)
+        customers = cust_q.all()
         total_pending = sum(c.pending_amount for c in customers)
         top_debtors = sorted(customers, key=lambda x: x.pending_amount, reverse=True)[:3]
         debtor_names = ", ".join(f"{c.name} (₹{c.pending_amount:,.0f})" for c in top_debtors)
@@ -413,7 +428,10 @@ def answer_store_query(query: str, db: Session) -> Dict[str, Any]:
 
     # 4. Total sales / Today's sales
     if re.search(r"\b(sale|sales|bikri|revenue|kamai|aaj|bill|bills|earning)\b", q_lower):
-        sales = db.query(Sale).all()
+        sales_q = db.query(Sale)
+        if owner_id is not None:
+            sales_q = sales_q.filter(Sale.owner_id == owner_id)
+        sales = sales_q.all()
         total_rev = sum(s.total_amount for s in sales)
         today_start = datetime(now.year, now.month, now.day)
         today_sales = [s for s in sales if s.created_at and s.created_at >= today_start]

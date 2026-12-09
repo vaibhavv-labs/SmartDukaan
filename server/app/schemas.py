@@ -18,6 +18,7 @@ class UserBase(BaseModel):
     phone: Optional[str] = "9876543210"
     address: Optional[str] = "Shop #4, Main Market, Delhi"
     upi_id: Optional[str] = "rajesh.sharma@okhdfcbank"
+    gstin: Optional[str] = Field(default="", max_length=30)
 
 
 class UserCreate(UserBase):
@@ -30,10 +31,12 @@ class UserUpdate(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
     upi_id: Optional[str] = None
+    gstin: Optional[str] = Field(default=None, max_length=30)
 
 
 class UserResponse(UserBase):
     id: int
+    role: str = "owner"
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -53,6 +56,53 @@ class TokenPayload(BaseModel):
 class LoginRequest(BaseModel):
     username: str
     password: str
+    role: Optional[str] = None
+
+
+class ForgotPasswordRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=50)
+    email: str = Field(..., min_length=3, max_length=100)
+    new_password: str = Field(..., min_length=4, max_length=128)
+    role: Optional[str] = None
+
+
+class ResetPasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=4, max_length=128)
+
+
+class AdminResetPasswordRequest(BaseModel):
+    new_password: str = Field(..., min_length=4, max_length=128)
+
+
+class AdminShopOwnerSummary(BaseModel):
+    id: int
+    username: str
+    email: str
+    full_name: Optional[str] = None
+    store_name: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    upi_id: Optional[str] = None
+    gstin: Optional[str] = ""
+    created_at: datetime
+    total_sales: float = 0.0
+    total_orders: int = 0
+    total_debt: float = 0.0
+    customers_count: int = 0
+    products_count: int = 0
+
+
+class AdminOverviewStats(BaseModel):
+    total_owners: int
+    total_sales: float
+    total_debt: float
+    total_orders: int
+
+
+class AdminShopOwnersResponse(BaseModel):
+    summary: AdminOverviewStats
+    shop_owners: List[AdminShopOwnerSummary]
 
 
 # ==========================================

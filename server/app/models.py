@@ -31,6 +31,8 @@ class User(Base):
     phone = Column(String(20), default="9876543210")
     address = Column(String(255), default="Shop #4, Main Market, Delhi")
     upi_id = Column(String(100), default="rajesh.sharma@okhdfcbank")
+    gstin = Column(String(30), nullable=True, default="")
+    role = Column(String(20), nullable=False, default="owner")  # "admin" or "owner"
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
@@ -38,6 +40,7 @@ class Product(Base):
     __tablename__ = "products"
 
     id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     name = Column(String(150), nullable=False, index=True)
     name_hindi = Column(String(150), nullable=True)
     category = Column(String(50), nullable=False, index=True)
@@ -60,6 +63,7 @@ class Customer(Base):
     __tablename__ = "customers"
 
     id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     name = Column(String(100), nullable=False, index=True)
     phone = Column(String(20), nullable=False, index=True)
     address = Column(String(255), nullable=True)
@@ -95,6 +99,7 @@ class Sale(Base):
     __tablename__ = "sales"
 
     id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     invoice_no = Column(String(50), unique=True, index=True, nullable=False)
     customer_id = Column(Integer, ForeignKey("customers.id"), nullable=True)
     customer_name = Column(String(100), nullable=True)
@@ -130,6 +135,7 @@ class Insight(Base):
     __tablename__ = "insights"
 
     id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     type = Column(String(50), nullable=False, index=True)  # expiry_risk, dead_stock, cashflow_forecast, smart_reorder, udhaar_risk
     severity = Column(String(20), nullable=False, default="warning")  # critical, warning, info, success
     title = Column(String(200), nullable=False)
@@ -144,6 +150,7 @@ class BillScanRecord(Base):
     __tablename__ = "bill_scans"
 
     id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     scan_type = Column(String(50), nullable=False)  # wholesaler_bill, khata_sheet
     file_name = Column(String(255), nullable=True)
     supplier_name = Column(String(150), nullable=True)

@@ -2,6 +2,7 @@
 KiranaMind AI — Dashboard & Analytics API Routes
 """
 
+from typing import Optional
 from datetime import datetime, date, timedelta
 from collections import defaultdict
 from fastapi import APIRouter, Depends
@@ -10,17 +11,24 @@ from app.database import get_db
 from app.models import Product, Customer, Sale, SaleItem, Insight
 from app.schemas import DashboardStats
 from app.services.intelligence import get_dead_stock_products, utcnow_naive
+from app.auth import get_active_owner_id
 
 router = APIRouter(prefix="/api/v1/dashboard", tags=["Dashboard"])
 
 
 @router.get("/stats", response_model=DashboardStats)
-def get_dashboard_metrics(db: Session = Depends(get_db)):
+def get_dashboard_metrics(
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
     now = utcnow_naive()
     today_start = datetime(now.year, now.month, now.day)
 
     # 1. Today's sales & payment breakdown
-    all_sales = db.query(Sale).order_by(Sale.created_at.desc()).all()
+    sales_q = db.query(Sale)
+    if owner_id is not None:
+        sales_q = sales_q.filter(Sale.owner_id == owner_id)
+    all_sales = sales_q.order_by(Sale.created_at.desc()).all()
     today_sales_objs = [s for s in all_sales if s.created_at and s.created_at >= today_start]
 
     today_sales_total = sum(s.total_amount for s in today_sales_objs)
@@ -30,20 +38,29 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
     today_udhaar = sum(s.total_amount for s in today_sales_objs if (s.payment_mode or "").lower() == "udhaar")
 
     # 2. Pending Udhaar & high-risk customers
-    customers = db.query(Customer).all()
+    cust_q = db.query(Customer)
+    if owner_id is not None:
+        cust_q = cust_q.filter(Customer.owner_id == owner_id)
+    customers = cust_q.all()
     pending_udhaar = sum(c.pending_amount for c in customers)
     high_risk_customers = sum(
         1 for c in customers if c.trust_tier == "High Risk" or c.risk_score >= 75
     )
 
     # 3. Critical Alerts
-    critical_alerts = db.query(Insight).filter(
+    ins_q = db.query(Insight).filter(
         Insight.severity == "critical",
         Insight.action_taken == False,
-    ).count()
+    )
+    if owner_id is not None:
+        ins_q = ins_q.filter(Insight.owner_id == owner_id)
+    critical_alerts = ins_q.count()
 
     # 4. Inventory counts
-    products = db.query(Product).all()
+    prod_q = db.query(Product)
+    if owner_id is not None:
+        prod_q = prod_q.filter(Product.owner_id == owner_id)
+    products = prod_q.all()
     low_stock = sum(1 for p in products if 0 < p.stock <= p.min_stock)
     today_d = date.today()
     expiring_soon = sum(
@@ -51,7 +68,7 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
         for p in products
         if p.stock > 0 and p.expiry_date and (p.expiry_date - today_d).days <= 15
     )
-    dead_stock_count = len(get_dead_stock_products(db, products=products, now=now))
+    dead_stock_count = len(get_dead_stock_products(db, products=products, now=now, owner_id=owner_id))
 
     # 5. Weekly Sales Chart (last 7 days from DB)
     day_buckets = {}
@@ -96,7 +113,10 @@ def get_dashboard_metrics(db: Session = Depends(get_db)):
 
     # 7. Top selling products from SaleItem records
     prod_totals = defaultdict(lambda: {"sales_count": 0.0, "revenue": 0.0})
-    for si in db.query(SaleItem).all():
+    si_q = db.query(SaleItem).join(Sale)
+    if owner_id is not None:
+        si_q = si_q.filter(Sale.owner_id == owner_id)
+    for si in si_q.all():
         prod_totals[si.product_name]["sales_count"] += si.quantity
         prod_totals[si.product_name]["revenue"] += si.subtotal
 

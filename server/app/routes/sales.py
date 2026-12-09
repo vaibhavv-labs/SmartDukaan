@@ -12,6 +12,7 @@ from app.database import get_db
 from app.models import Sale, SaleItem, Product, Customer, KhataTransaction
 from app.schemas import SaleCreate, SaleResponse
 from app.services.intelligence import recalculate_customer_risk, utcnow_naive
+from app.auth import get_active_owner_id
 
 router = APIRouter(prefix="/api/v1/sales", tags=["Sales"])
 
@@ -42,8 +43,12 @@ def get_sales(
     limit: int = 50,
     skip: int = 0,
     db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
 ):
-    query = db.query(Sale).order_by(Sale.created_at.desc())
+    query = db.query(Sale)
+    if owner_id is not None:
+        query = query.filter(Sale.owner_id == owner_id)
+    query = query.order_by(Sale.created_at.desc())
     if payment_mode and payment_mode.lower() != "all":
         normalized = normalize_payment_mode(payment_mode)
         query = query.filter(func.lower(Sale.payment_mode) == normalized.lower())
@@ -51,15 +56,26 @@ def get_sales(
 
 
 @router.get("/{sale_id}", response_model=SaleResponse)
-def get_sale(sale_id: int, db: Session = Depends(get_db)):
-    sale = db.query(Sale).filter(Sale.id == sale_id).first()
+def get_sale(
+    sale_id: int,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
+    q = db.query(Sale).filter(Sale.id == sale_id)
+    if owner_id is not None:
+        q = q.filter(Sale.owner_id == owner_id)
+    sale = q.first()
     if not sale:
         raise HTTPException(status_code=404, detail="Sale invoice not found")
     return sale
 
 
 @router.post("/", response_model=SaleResponse, status_code=status.HTTP_201_CREATED)
-def create_sale(sale_in: SaleCreate, db: Session = Depends(get_db)):
+def create_sale(
+    sale_in: SaleCreate,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
     now = utcnow_naive()
     payment_mode = normalize_payment_mode(sale_in.payment_mode)
 
@@ -76,13 +92,19 @@ def create_sale(sale_in: SaleCreate, db: Session = Depends(get_db)):
     customer_name = raw_name or "Walk-in Customer"
 
     if sale_in.customer_id:
-        customer = db.query(Customer).filter(Customer.id == sale_in.customer_id).first()
+        cq = db.query(Customer).filter(Customer.id == sale_in.customer_id)
+        if owner_id is not None:
+            cq = cq.filter(Customer.owner_id == owner_id)
+        customer = cq.first()
         if customer:
             customer_name = customer.name
     elif raw_name and raw_name.lower() != "walk-in customer":
-        customer = db.query(Customer).filter(Customer.name.ilike(raw_name)).first()
+        cq = db.query(Customer)
+        if owner_id is not None:
+            cq = cq.filter(Customer.owner_id == owner_id)
+        customer = cq.filter(Customer.name.ilike(raw_name)).first()
         if not customer:
-            customer = db.query(Customer).filter(Customer.name.ilike(f"{raw_name}%")).first()
+            customer = cq.filter(Customer.name.ilike(f"{raw_name}%")).first()
         if customer:
             customer_name = customer.name
 
@@ -94,6 +116,7 @@ def create_sale(sale_in: SaleCreate, db: Session = Depends(get_db)):
                 detail="Customer is required for Udhaar (credit) bills.",
             )
         customer = Customer(
+            owner_id=owner_id,
             name=customer_name,
             phone="Not provided",
             pending_amount=0.0,
@@ -108,6 +131,7 @@ def create_sale(sale_in: SaleCreate, db: Session = Depends(get_db)):
 
     # 3. Create Sale Record
     sale = Sale(
+        owner_id=owner_id,
         invoice_no=invoice_no,
         customer_id=customer.id if customer else None,
         customer_name=customer_name,
@@ -123,10 +147,13 @@ def create_sale(sale_in: SaleCreate, db: Session = Depends(get_db)):
     # 4. Process line items & auto-deduct stock
     for item_data in sale_in.items:
         product = None
+        pq = db.query(Product)
+        if owner_id is not None:
+            pq = pq.filter(Product.owner_id == owner_id)
         if item_data.product_id:
-            product = db.query(Product).filter(Product.id == item_data.product_id).first()
+            product = pq.filter(Product.id == item_data.product_id).first()
         elif item_data.product_name:
-            product = db.query(Product).filter(Product.name.ilike(item_data.product_name.strip())).first()
+            product = pq.filter(Product.name.ilike(item_data.product_name.strip())).first()
 
         sale_item = SaleItem(
             sale_id=sale.id,

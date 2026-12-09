@@ -173,7 +173,7 @@ export default function Dashboard() {
           <Link to="/insights" className="px-3.5 py-2.5 rounded-xl border border-[#dfd8cc] dark:border-gray-700 text-[13px] font-bold text-gray-700 dark:text-gray-200 hover:bg-[#fffdfa] dark:hover:bg-surface-dark transition-colors">
             Review alerts {stats.activeAlerts > 0 && <span className="ml-1.5 rounded-full bg-accent-100 text-accent-700 px-1.5 py-0.5 text-[11px]">{stats.activeAlerts}</span>}
           </Link>
-          <Link to="/voice-billing" className="primary-action px-3.5 py-2.5 rounded-xl text-[13px] font-bold flex items-center gap-1.5">
+          <Link to="/manual-bill" className="primary-action px-3.5 py-2.5 rounded-xl text-[13px] font-bold flex items-center gap-1.5">
             Create a bill <ArrowUpRight className="w-4 h-4" />
           </Link>
         </div>

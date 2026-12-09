@@ -13,6 +13,7 @@ export const NAV_ITEMS = [
   { key: 'khata', label: 'Khata', labelHi: 'खाता बुक', labelMr: 'खातेवही', path: '/khata', icon: 'BookOpen' },
   { key: 'insights', label: 'Insights', labelHi: 'सुझाव', labelMr: 'सूचना', path: '/insights', icon: 'Brain' },
   { key: 'divider1', type: 'divider', label: 'Tools', labelHi: 'टूल्स', labelMr: 'साधने' },
+  { key: 'manual-bill', label: 'Manual bill', labelHi: 'मैनुअल बिल', labelMr: 'मॅन्युअल बिल', path: '/manual-bill', icon: 'ReceiptText' },
   { key: 'voice', label: 'Voice bill', labelHi: 'आवाज़ बिल', labelMr: 'आवाज बिल', path: '/voice-billing', icon: 'Mic' },
   { key: 'khata-scan', label: 'Scan khata', labelHi: 'खाता स्कैन', labelMr: 'खातेवही स्कॅन', path: '/khata-scan', icon: 'ScanLine' },
   { key: 'bill-scan', label: 'Scan bill', labelHi: 'बिल स्कैन', labelMr: 'बिल स्कॅन', path: '/bill-scan', icon: 'Receipt' },

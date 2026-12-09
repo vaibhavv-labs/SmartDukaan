@@ -81,7 +81,7 @@ export default function Topbar({ title, titleHi, titleMr }) {
       </form>
 
       <button
-        onClick={() => navigate('/voice-billing')}
+        onClick={() => navigate('/manual-bill')}
         className="hidden lg:flex items-center gap-2 primary-action px-3.5 py-2.5 rounded-xl text-[13px] font-bold cursor-pointer"
       >
         <ReceiptText className="w-4 h-4" />

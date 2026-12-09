@@ -8,7 +8,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.database import create_tables, SessionLocal
-from app.routes import auth, inventory, sales, khata, insights, ai, dashboard
+from app.models import User, Product, Customer, Sale, Insight, BillScanRecord
+from app.auth import get_password_hash
+from app.routes import auth, admin, inventory, sales, khata, insights, ai, dashboard
 from app.services.intelligence import run_intelligence_engine
 
 settings = get_settings()
@@ -16,13 +18,50 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Ensure database tables exist and run initial intelligence analysis on startup."""
+    """Ensure database tables, default admin/owner accounts, and initial insights exist."""
     create_tables()
     db = SessionLocal()
     try:
-        run_intelligence_engine(db)
+        legacy_owner = db.query(User).filter(
+            User.username == "admin",
+            User.store_name == "Sharma General Store",
+        ).first()
+        if legacy_owner:
+            legacy_owner.username = "rajesh"
+            legacy_owner.role = "owner"
+            legacy_owner.hashed_password = get_password_hash("owner123")
+            if not legacy_owner.gstin:
+                legacy_owner.gstin = "07AABCS1429B1Z5"
+            db.flush()
+
+        admin_user = db.query(User).filter(User.username == "admin").first()
+        if not admin_user:
+            admin_user = User(
+                username="admin",
+                email="admin@kiranamind.ai",
+                hashed_password=get_password_hash("admin123"),
+                full_name="Platform Admin",
+                store_name="SmartDukaan Central Admin",
+                phone="9000000000",
+                address="HQ, New Delhi",
+                upi_id="",
+                gstin="",
+                role="admin",
+            )
+            db.add(admin_user)
+            db.flush()
+
+        owners = db.query(User).filter(User.role == "owner").order_by(User.id.asc()).all()
+        if owners:
+            first_owner = owners[0]
+            for model in (Product, Customer, Sale, Insight, BillScanRecord):
+                db.query(model).filter(model.owner_id == None).update({"owner_id": first_owner.id})
+        db.commit()
+
+        for owner in owners:
+            run_intelligence_engine(db, owner_id=owner.id)
     except Exception as e:
-        print(f"Initial intelligence run notice: {e}")
+        print(f"Initial startup notice: {e}")
     finally:
         db.close()
     yield
@@ -48,6 +87,7 @@ app.add_middleware(
 
 # Register API routers under /api/v1
 app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(inventory.router)
 app.include_router(sales.router)
 app.include_router(khata.router)

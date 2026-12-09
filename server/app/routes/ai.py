@@ -26,25 +26,31 @@ from app.services.ai_service import (
     answer_store_query,
 )
 from app.services.intelligence import recalculate_customer_risk, utcnow_naive
+from app.auth import get_active_owner_id
 
 router = APIRouter(prefix="/api/v1/ai", tags=["AI Multi-Modal"])
 
 
 @router.post("/voice-billing", response_model=VoiceParseResponse)
-def voice_billing_parse(payload: VoiceParseRequest, db: Session = Depends(get_db)):
+def voice_billing_parse(
+    payload: VoiceParseRequest,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
     """
     Parses natural Hindi/Hinglish/English spoken input into structured bill items.
     """
     if not payload.audio_text or not payload.audio_text.strip():
         raise HTTPException(status_code=400, detail="Voice transcript cannot be empty")
 
-    return parse_voice_to_bill(payload.audio_text, db)
+    return parse_voice_to_bill(payload.audio_text, db, owner_id=owner_id)
 
 
 @router.post("/scan-bill", response_model=BillScanResponse)
 async def scan_wholesaler_bill(
     file: Optional[UploadFile] = File(None),
     db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
 ):
     """
     Uploads or parses a wholesaler printed invoice via VLM OCR.
@@ -53,6 +59,7 @@ async def scan_wholesaler_bill(
     parsed_data = parse_wholesaler_bill(file_name, db)
 
     scan_rec = BillScanRecord(
+        owner_id=owner_id,
         scan_type="wholesaler_bill",
         file_name=file_name,
         supplier_name=parsed_data["supplier_name"],
@@ -69,7 +76,11 @@ async def scan_wholesaler_bill(
 
 
 @router.post("/scan-bill/apply")
-def apply_bill_to_inventory(payload: ApplyBillRequest, db: Session = Depends(get_db)):
+def apply_bill_to_inventory(
+    payload: ApplyBillRequest,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
     """
     Applies the scanned bill items directly into the store's inventory:
     increments stock and updates cost prices.
@@ -86,7 +97,10 @@ def apply_bill_to_inventory(payload: ApplyBillRequest, db: Session = Depends(get
         category = (item.category or "Grocery").strip() or "Grocery"
         unit = (item.unit or "pkt").strip() or "pkt"
 
-        product = db.query(Product).filter(Product.name.ilike(name)).first()
+        pq = db.query(Product).filter(Product.name.ilike(name))
+        if owner_id is not None:
+            pq = pq.filter(Product.owner_id == owner_id)
+        product = pq.first()
         if product:
             product.stock = round(product.stock + qty, 2)
             product.cost_price = cost_price
@@ -96,6 +110,7 @@ def apply_bill_to_inventory(payload: ApplyBillRequest, db: Session = Depends(get
             updated_count += 1
         else:
             new_p = Product(
+                owner_id=owner_id,
                 name=name,
                 category=category,
                 stock=qty,
@@ -122,6 +137,7 @@ def apply_bill_to_inventory(payload: ApplyBillRequest, db: Session = Depends(get
 async def scan_handwritten_khata(
     file: Optional[UploadFile] = File(None),
     db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
 ):
     """
     Parses messy handwritten Khata page photo into structured ledger entries.
@@ -130,6 +146,7 @@ async def scan_handwritten_khata(
     parsed_data = parse_khata_sheet(file_name, db)
 
     scan_rec = BillScanRecord(
+        owner_id=owner_id,
         scan_type="khata_sheet",
         file_name=file_name,
         total_amount=parsed_data["total_given"],
@@ -144,7 +161,11 @@ async def scan_handwritten_khata(
 
 
 @router.post("/scan-khata/apply")
-def apply_khata_entries(payload: ApplyKhataRequest, db: Session = Depends(get_db)):
+def apply_khata_entries(
+    payload: ApplyKhataRequest,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
     """
     Applies confirmed handwritten Khata entries into Customer ledgers.
     """
@@ -158,11 +179,15 @@ def apply_khata_entries(payload: ApplyKhataRequest, db: Session = Depends(get_db
             raise HTTPException(status_code=400, detail=f"Invalid entry type '{entry.type}'")
 
         name = entry.customer_name.strip()
-        customer = db.query(Customer).filter(Customer.name.ilike(name)).first()
+        cq = db.query(Customer)
+        if owner_id is not None:
+            cq = cq.filter(Customer.owner_id == owner_id)
+        customer = cq.filter(Customer.name.ilike(name)).first()
         if not customer:
-            customer = db.query(Customer).filter(Customer.name.ilike(f"{name}%")).first()
+            customer = cq.filter(Customer.name.ilike(f"{name}%")).first()
         if not customer:
             customer = Customer(
+                owner_id=owner_id,
                 name=name,
                 phone="Not provided",
                 pending_amount=0.0,
@@ -203,7 +228,11 @@ def apply_khata_entries(payload: ApplyKhataRequest, db: Session = Depends(get_db
 
 
 @router.post("/chat", response_model=AIChatResponse)
-def store_copilot_chat(payload: AIChatRequest, db: Session = Depends(get_db)):
+def store_copilot_chat(
+    payload: AIChatRequest,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
     """
     Conversational Store Copilot (Speech-to-SQL & Business Advisor)
     Answers questions about profits, sales, dead stock, and pending khata.
@@ -211,4 +240,4 @@ def store_copilot_chat(payload: AIChatRequest, db: Session = Depends(get_db)):
     if not payload.message or not payload.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
-    return answer_store_query(payload.message, db)
+    return answer_store_query(payload.message, db, owner_id=owner_id)

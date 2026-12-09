@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   BookOpen, Phone, MessageCircle, AlertTriangle, Search,
-  X, IndianRupee, Send, User, Check, Plus, RefreshCw, ArrowDownLeft, ArrowUpRight,
+  X, IndianRupee, Send, User, Check, Plus, RefreshCw, ArrowDownLeft, ArrowUpRight, Edit2,
 } from 'lucide-react';
 import PageWrapper from '../components/layout/PageWrapper';
 import { useApp } from '../context/AppContext';
@@ -56,7 +56,8 @@ export default function KhataBook() {
   const [loadingReminder, setLoadingReminder] = useState(false);
 
   const [showAddCustomer, setShowAddCustomer] = useState(false);
-  const [newCustomer, setNewCustomer] = useState({ name: '', phone: '', address: '', credit_limit: 5000, pending_amount: 0 });
+  const [editingCustomer, setEditingCustomer] = useState(null);
+  const [customerForm, setCustomerForm] = useState({ name: '', phone: '', address: '', credit_limit: 5000, pending_amount: 0 });
 
   const [txModalCustomer, setTxModalCustomer] = useState(null);
   const [txForm, setTxForm] = useState({ type: 'RECEIVED', amount: '', payment_mode: 'Cash', note: '' });
@@ -158,40 +159,99 @@ export default function KhataBook() {
     setShowReminder(null);
   };
 
-  const handleCreateCustomer = async (e) => {
+  const openAddCustomerModal = () => {
+    setEditingCustomer(null);
+    setCustomerForm({ name: '', phone: '', address: '', credit_limit: 5000, pending_amount: 0 });
+    setShowAddCustomer(true);
+  };
+
+  const openEditCustomerModal = (customer) => {
+    setEditingCustomer(customer);
+    setCustomerForm({
+      name: customer.name || '',
+      phone: customer.phone || '',
+      address: customer.address || '',
+      credit_limit: customer.creditLimit ?? 5000,
+      pending_amount: customer.pendingAmount ?? 0,
+    });
+    setShowAddCustomer(true);
+  };
+
+  const closeCustomerModal = () => {
+    setShowAddCustomer(false);
+    setEditingCustomer(null);
+  };
+
+  const handleSaveCustomer = async (e) => {
     e.preventDefault();
+    const trimmedName = customerForm.name.trim();
+    const trimmedPhone = customerForm.phone.trim();
+    if (!trimmedName || trimmedPhone.length < 5) {
+      showNotice('error', 'Please enter a valid customer name and phone number.');
+      return;
+    }
+
+    const parsedLimit = customerForm.credit_limit === '' ? 5000 : Math.max(0, Number(customerForm.credit_limit) || 0);
+    const parsedPending = customerForm.pending_amount === '' ? 0 : Math.max(0, Number(customerForm.pending_amount) || 0);
+
     setSubmitting(true);
     try {
-      if (isLive) {
-        await api.createCustomer({
-          name: newCustomer.name.trim(),
-          phone: newCustomer.phone.trim(),
-          address: newCustomer.address.trim() || null,
-          credit_limit: Number(newCustomer.credit_limit) || 5000,
-          pending_amount: Number(newCustomer.pending_amount) || 0,
+      if (editingCustomer) {
+        const updatePayload = {
+          name: trimmedName,
+          phone: trimmedPhone,
+          address: customerForm.address.trim() || null,
+          credit_limit: parsedLimit,
+        };
+        if (isLive) {
+          await api.updateCustomer(editingCustomer.id, updatePayload);
+          await fetchCustomers();
+        } else {
+          setCustomers((prev) => prev.map((c) => (
+            c.id === editingCustomer.id
+              ? { ...c, name: trimmedName, phone: trimmedPhone, address: updatePayload.address || '', creditLimit: parsedLimit }
+              : c
+          )));
+        }
+        dispatch({
+          type: 'ADD_NOTIFICATION',
+          payload: { title: `Customer updated: ${trimmedName}`, time: 'Just now', type: 'khata' },
         });
-        await fetchCustomers();
+        showNotice('success', language === 'hi' ? 'ग्राहक विवरण अपडेट हो गया।' : 'Customer details updated.');
       } else {
-        const nextId = customers.length ? Math.max(...customers.map((c) => c.id)) + 1 : 1;
-        setCustomers((prev) => [
-          normalizeCustomer({
-            id: nextId,
-            ...newCustomer,
-            pending_amount: Number(newCustomer.pending_amount) || 0,
-            credit_limit: Number(newCustomer.credit_limit) || 5000,
-          }),
-          ...prev,
-        ]);
+        if (isLive) {
+          await api.createCustomer({
+            name: trimmedName,
+            phone: trimmedPhone,
+            address: customerForm.address.trim() || null,
+            credit_limit: parsedLimit,
+            pending_amount: parsedPending,
+          });
+          await fetchCustomers();
+        } else {
+          const nextId = customers.length ? Math.max(...customers.map((c) => c.id)) + 1 : 1;
+          setCustomers((prev) => [
+            normalizeCustomer({
+              id: nextId,
+              name: trimmedName,
+              phone: trimmedPhone,
+              address: customerForm.address.trim(),
+              pending_amount: parsedPending,
+              credit_limit: parsedLimit,
+            }),
+            ...prev,
+          ]);
+        }
+        dispatch({
+          type: 'ADD_NOTIFICATION',
+          payload: { title: `Customer added: ${trimmedName}`, time: 'Just now', type: 'khata' },
+        });
+        showNotice('success', language === 'hi' ? 'नया ग्राहक जुड़ गया।' : 'Customer added to Khata Book.');
       }
-      dispatch({
-        type: 'ADD_NOTIFICATION',
-        payload: { title: `Customer added: ${newCustomer.name}`, time: 'Just now', type: 'khata' },
-      });
-      setNewCustomer({ name: '', phone: '', address: '', credit_limit: 5000, pending_amount: 0 });
-      setShowAddCustomer(false);
-      showNotice('success', 'Customer added to Khata Book.');
+      setCustomerForm({ name: '', phone: '', address: '', credit_limit: 5000, pending_amount: 0 });
+      closeCustomerModal();
     } catch (err) {
-      showNotice('error', `Failed to create customer: ${err.message}`);
+      showNotice('error', `Failed to ${editingCustomer ? 'update' : 'create'} customer: ${err.message}`);
     } finally {
       setSubmitting(false);
     }
@@ -312,7 +372,7 @@ export default function KhataBook() {
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
         <button
-          onClick={() => setShowAddCustomer(true)}
+          onClick={openAddCustomerModal}
           className="gradient-primary text-white px-4 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 hover:shadow-lg transition-shadow cursor-pointer shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -416,6 +476,14 @@ export default function KhataBook() {
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     {language === 'hi' ? 'रिमाइंडर' : 'Remind'}
+                  </button>
+                  <button
+                    onClick={() => openEditCustomerModal(customer)}
+                    className="px-2.5 py-2 rounded-xl text-xs font-medium text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors flex items-center justify-center cursor-pointer"
+                    aria-label={`Edit ${customer.name}`}
+                    title={language === 'hi' ? 'ग्राहक संपादित करें' : 'Edit customer'}
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
                   </button>
                   <a
                     href={`tel:${customer.phone}`}
@@ -547,27 +615,29 @@ export default function KhataBook() {
         )}
       </AnimatePresence>
 
-      {/* ===== Add Customer Modal ===== */}
+      {/* ===== Add / Edit Customer Modal ===== */}
       <AnimatePresence>
         {showAddCustomer && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setShowAddCustomer(false)}>
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={closeCustomerModal}>
             <motion.div initial={{ scale: 0.9, y: 20 }} animate={{ scale: 1, y: 0 }} exit={{ scale: 0.9 }}
               className="bg-white dark:bg-surface-dark rounded-2xl p-6 max-w-md w-full shadow-xl" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-center justify-between mb-4">
                 <h3 className="font-bold text-gray-800 dark:text-white">
-                  {language === 'hi' ? 'नया ग्राहक जोड़ें' : 'Add New Customer'}
+                  {editingCustomer
+                    ? (language === 'hi' ? 'ग्राहक विवरण संपादित करें' : 'Edit Customer Details')
+                    : (language === 'hi' ? 'नया ग्राहक जोड़ें' : 'Add New Customer')}
                 </h3>
-                <button onClick={() => setShowAddCustomer(false)} className="cursor-pointer"><X className="w-5 h-5 text-gray-400" /></button>
+                <button onClick={closeCustomerModal} className="cursor-pointer"><X className="w-5 h-5 text-gray-400" /></button>
               </div>
-              <form onSubmit={handleCreateCustomer} className="space-y-3">
+              <form onSubmit={handleSaveCustomer} className="space-y-3">
                 <div>
                   <label className="block text-xs font-medium text-gray-500 mb-1">Full Name</label>
                   <input
                     type="text"
                     required
-                    value={newCustomer.name}
-                    onChange={(e) => setNewCustomer((c) => ({ ...c, name: e.target.value }))}
+                    value={customerForm.name}
+                    onChange={(e) => setCustomerForm((c) => ({ ...c, name: e.target.value }))}
                     placeholder="e.g. Mahesh Verma"
                     className="w-full bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 outline-none"
                   />
@@ -578,30 +648,32 @@ export default function KhataBook() {
                     type="tel"
                     required
                     minLength={5}
-                    value={newCustomer.phone}
-                    onChange={(e) => setNewCustomer((c) => ({ ...c, phone: e.target.value }))}
+                    value={customerForm.phone}
+                    onChange={(e) => setCustomerForm((c) => ({ ...c, phone: e.target.value }))}
                     placeholder="10-digit mobile number"
                     className="w-full bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 outline-none"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium text-gray-500 mb-1">Opening Udhaar (₹)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      value={newCustomer.pending_amount}
-                      onChange={(e) => setNewCustomer((c) => ({ ...c, pending_amount: e.target.value }))}
-                      className="w-full bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 outline-none"
-                    />
-                  </div>
+                <div className={`grid gap-3 ${editingCustomer ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                  {!editingCustomer && (
+                    <div>
+                      <label className="block text-xs font-medium text-gray-500 mb-1">Opening Udhaar (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={customerForm.pending_amount}
+                        onChange={(e) => setCustomerForm((c) => ({ ...c, pending_amount: e.target.value }))}
+                        className="w-full bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 outline-none"
+                      />
+                    </div>
+                  )}
                   <div>
                     <label className="block text-xs font-medium text-gray-500 mb-1">Credit Limit (₹)</label>
                     <input
                       type="number"
                       min="0"
-                      value={newCustomer.credit_limit}
-                      onChange={(e) => setNewCustomer((c) => ({ ...c, credit_limit: e.target.value }))}
+                      value={customerForm.credit_limit}
+                      onChange={(e) => setCustomerForm((c) => ({ ...c, credit_limit: e.target.value }))}
                       className="w-full bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 outline-none"
                     />
                   </div>
@@ -610,19 +682,19 @@ export default function KhataBook() {
                   <label className="block text-xs font-medium text-gray-500 mb-1">Address (optional)</label>
                   <input
                     type="text"
-                    value={newCustomer.address}
-                    onChange={(e) => setNewCustomer((c) => ({ ...c, address: e.target.value }))}
+                    value={customerForm.address}
+                    onChange={(e) => setCustomerForm((c) => ({ ...c, address: e.target.value }))}
                     className="w-full bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2 text-sm border border-gray-200 dark:border-gray-700 outline-none"
                   />
                 </div>
                 <div className="flex gap-3 pt-2">
-                  <button type="button" onClick={() => setShowAddCustomer(false)}
+                  <button type="button" onClick={closeCustomerModal}
                     className="flex-1 px-4 py-2.5 rounded-xl text-sm font-medium text-gray-600 border border-gray-200 dark:border-gray-700 cursor-pointer">
                     Cancel
                   </button>
                   <button type="submit" disabled={submitting}
                     className="flex-1 px-4 py-2.5 rounded-xl text-sm font-semibold text-white gradient-primary cursor-pointer disabled:opacity-60">
-                    {submitting ? 'Saving...' : 'Add Customer'}
+                    {submitting ? 'Saving...' : editingCustomer ? 'Save Changes' : 'Add Customer'}
                   </button>
                 </div>
               </form>

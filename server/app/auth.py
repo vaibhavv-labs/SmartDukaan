@@ -12,7 +12,7 @@ from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
-from app.models import User
+from app.models import User, Product, Customer, KhataTransaction, Sale, SaleItem, Insight, BillScanRecord
 from app.schemas import TokenPayload
 
 settings = get_settings()
@@ -45,20 +45,101 @@ def get_current_user(
     db: Session = Depends(get_db),
 ) -> Optional[User]:
     """
-    Returns authenticated user. If no token provided, returns default demo admin user
-    so offline/development kirana store usage is seamless without hard auth walls.
+    Returns authenticated user. If a Bearer token is supplied, validates it strictly.
+    If no token is provided, falls back to default demo shop owner for Swagger/offline dev.
     """
     if token:
         try:
             payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
             username: str = payload.get("sub")
-            if username:
-                user = db.query(User).filter(User.username == username).first()
-                if user:
-                    return user
+            if not username:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid authentication token",
+                )
         except JWTError:
-            pass
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired authentication token",
+            )
 
-    # Fallback to default store owner
-    demo_user = db.query(User).first()
-    return demo_user
+        user = db.query(User).filter(User.username == username).first()
+        if not user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authenticated user no longer exists",
+            )
+        return user
+
+    # Fallback to default shop owner only when no token was supplied
+    demo_owner = db.query(User).filter(User.role == "owner").order_by(User.id.asc()).first()
+    return demo_owner or db.query(User).first()
+
+
+def get_authenticated_user(
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    """Strictly requires a valid Bearer JWT token."""
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required",
+        )
+    try:
+        payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
+        username: str = payload.get("sub")
+        if not username:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    except JWTError:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+
+    user = db.query(User).filter(User.username == username).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    return user
+
+
+def require_admin(current_user: User = Depends(get_authenticated_user)) -> User:
+    """Restricts endpoint access to authenticated platform admins."""
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required",
+        )
+    return current_user
+
+
+def get_active_owner_id(
+    current_user: Optional[User] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Optional[int]:
+    """Returns the active shop owner's user ID for tenant-scoped store queries."""
+    if current_user:
+        if current_user.role == "admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Store endpoints require a shop owner account.",
+            )
+        return current_user.id
+    first_owner = db.query(User).filter(User.role == "owner").order_by(User.id.asc()).first()
+    return first_owner.id if first_owner else None
+
+
+def delete_owner_and_data(owner_id: int, db: Session) -> None:
+    """Deletes a shop owner user and all tenant-scoped store records cleanly."""
+    sale_ids = [row[0] for row in db.query(Sale.id).filter(Sale.owner_id == owner_id).all()]
+    if sale_ids:
+        db.query(SaleItem).filter(SaleItem.sale_id.in_(sale_ids)).delete(synchronize_session=False)
+    db.query(Sale).filter(Sale.owner_id == owner_id).delete(synchronize_session=False)
+
+    customer_ids = [row[0] for row in db.query(Customer.id).filter(Customer.owner_id == owner_id).all()]
+    if customer_ids:
+        db.query(KhataTransaction).filter(KhataTransaction.customer_id.in_(customer_ids)).delete(synchronize_session=False)
+    db.query(Customer).filter(Customer.owner_id == owner_id).delete(synchronize_session=False)
+
+    db.query(Product).filter(Product.owner_id == owner_id).delete(synchronize_session=False)
+    db.query(Insight).filter(Insight.owner_id == owner_id).delete(synchronize_session=False)
+    db.query(BillScanRecord).filter(BillScanRecord.owner_id == owner_id).delete(synchronize_session=False)
+    db.query(User).filter(User.id == owner_id).delete(synchronize_session=False)
+    db.commit()

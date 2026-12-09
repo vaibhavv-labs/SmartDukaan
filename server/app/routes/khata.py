@@ -17,13 +17,20 @@ from app.schemas import (
     KhataTransactionResponse,
 )
 from app.services.intelligence import recalculate_customer_risk, utcnow_naive
+from app.auth import get_active_owner_id
 
 router = APIRouter(prefix="/api/v1/khata", tags=["Khata Book"])
 
 
 @router.get("/summary")
-def get_khata_summary(db: Session = Depends(get_db)):
-    customers = db.query(Customer).all()
+def get_khata_summary(
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
+    cq = db.query(Customer)
+    if owner_id is not None:
+        cq = cq.filter(Customer.owner_id == owner_id)
+    customers = cq.all()
     total_pending = sum(c.pending_amount for c in customers)
     high_risk_count = sum(1 for c in customers if c.trust_tier == "High Risk" or c.risk_score >= 75)
     moderate_risk = sum(
@@ -48,8 +55,11 @@ def get_customers(
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
 ):
     query = db.query(Customer)
+    if owner_id is not None:
+        query = query.filter(Customer.owner_id == owner_id)
     if search:
         search_fmt = f"%{search.strip()}%"
         query = query.filter((Customer.name.ilike(search_fmt)) | (Customer.phone.ilike(search_fmt)))
@@ -60,17 +70,29 @@ def get_customers(
 
 
 @router.get("/customers/{customer_id}", response_model=CustomerResponse)
-def get_customer(customer_id: int, db: Session = Depends(get_db)):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+def get_customer(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
+    q = db.query(Customer).filter(Customer.id == customer_id)
+    if owner_id is not None:
+        q = q.filter(Customer.owner_id == owner_id)
+    customer = q.first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
     return customer
 
 
 @router.post("/customers", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
-def create_customer(cust_in: CustomerCreate, db: Session = Depends(get_db)):
+def create_customer(
+    cust_in: CustomerCreate,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
     now = utcnow_naive()
     customer = Customer(
+        owner_id=owner_id,
         name=cust_in.name.strip(),
         phone=cust_in.phone.strip(),
         address=cust_in.address,
@@ -90,8 +112,12 @@ def update_customer(
     customer_id: int,
     cust_in: CustomerUpdate,
     db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    q = db.query(Customer).filter(Customer.id == customer_id)
+    if owner_id is not None:
+        q = q.filter(Customer.owner_id == owner_id)
+    customer = q.first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
@@ -109,8 +135,12 @@ def add_transaction(
     customer_id: int,
     tx_in: KhataTransactionCreate,
     db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    q = db.query(Customer).filter(Customer.id == customer_id)
+    if owner_id is not None:
+        q = q.filter(Customer.owner_id == owner_id)
+    customer = q.first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
@@ -146,12 +176,19 @@ def add_transaction(
 
 
 @router.post("/customers/{customer_id}/reminder")
-def generate_whatsapp_reminder(customer_id: int, db: Session = Depends(get_db)):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+def generate_whatsapp_reminder(
+    customer_id: int,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
+    q = db.query(Customer).filter(Customer.id == customer_id)
+    if owner_id is not None:
+        q = q.filter(Customer.owner_id == owner_id)
+    customer = q.first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
-    owner = db.query(User).first()
+    owner = db.query(User).filter(User.id == owner_id).first() if owner_id else db.query(User).filter(User.role == "owner").first()
     store_name = owner.store_name if owner and owner.store_name else "Sharma General Store"
     upi_id = owner.upi_id if owner and owner.upi_id else "rajesh.sharma@okhdfcbank"
 

@@ -25,20 +25,36 @@ def seed_database():
     today = date.today()
 
     try:
-        # 1. Seed Shop Owner / Admin User
-        print("[USER] Creating admin shop owner user...")
+        # 1. Seed Platform Admin & Shop Owners
+        print("[USER] Creating admin and shop owner accounts...")
         admin = User(
             username="admin",
-            email="rajesh@kiranamind.ai",
+            email="admin@kiranamind.ai",
             hashed_password=get_password_hash("admin123"),
+            full_name="Platform Admin",
+            store_name="SmartDukaan Central Admin",
+            phone="9000000000",
+            address="HQ, New Delhi",
+            upi_id="",
+            gstin="",
+            role="admin",
+            created_at=now - timedelta(days=120),
+        )
+        owner_rajesh = User(
+            username="rajesh",
+            email="rajesh@kiranamind.ai",
+            hashed_password=get_password_hash("owner123"),
             full_name="Rajesh Sharma",
             store_name="Sharma General Store",
             phone="9876543210",
             address="Shop #4, Main Market, Delhi",
             upi_id="rajesh.sharma@okhdfcbank",
+            gstin="07AABCS1429B1Z5",
+            role="owner",
             created_at=now - timedelta(days=90),
         )
-        db.add(admin)
+        db.add_all([admin, owner_rajesh])
+        db.flush()
 
         # 2. Seed Products (relative dates so expiry & dead-stock alerts stay accurate)
         print("[INVENTORY] Seeding inventory products...")
@@ -77,7 +93,7 @@ def seed_database():
 
         product_map = {}
         for p in products_data:
-            prod = Product(**p, created_at=now - timedelta(days=45), updated_at=now)
+            prod = Product(**p, owner_id=owner_rajesh.id, created_at=now - timedelta(days=45), updated_at=now)
             db.add(prod)
             product_map[p["name"]] = prod
         db.flush()
@@ -106,6 +122,7 @@ def seed_database():
         customer_map = {}
         for c in customers_data:
             cust = Customer(
+                owner_id=owner_rajesh.id,
                 name=c["name"],
                 phone=c["phone"],
                 pending_amount=c["pending_amount"],
@@ -167,6 +184,7 @@ def seed_database():
         for s in recent_sales_data:
             cust_obj = customer_map.get(s["cust"])
             sale = Sale(
+                owner_id=owner_rajesh.id,
                 invoice_no=s["inv"],
                 customer_id=cust_obj.id if cust_obj else None,
                 customer_name=s["cust"],
@@ -195,7 +213,7 @@ def seed_database():
 
         # 6. Run Initial Intelligence Pass (also sets accurate customer risk scores & tiers!)
         print("[AI] Running Proactive Intelligence Engine...")
-        insights = run_intelligence_engine(db)
+        insights = run_intelligence_engine(db, owner_id=owner_rajesh.id)
         print(f"[OK] Generated {len(insights)} proactive business insights!")
 
         print("[SUCCESS] Database seeded successfully!")

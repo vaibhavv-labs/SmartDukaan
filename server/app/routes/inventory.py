@@ -11,6 +11,7 @@ from app.database import get_db
 from app.models import Product
 from app.schemas import ProductCreate, ProductUpdate, ProductResponse
 from app.services.intelligence import utcnow_naive
+from app.auth import get_active_owner_id
 
 router = APIRouter(prefix="/api/v1/inventory", tags=["Inventory"])
 
@@ -37,8 +38,11 @@ def get_products(
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
 ):
     query = db.query(Product)
+    if owner_id is not None:
+        query = query.filter(Product.owner_id == owner_id)
 
     if search:
         search_fmt = f"%{search.strip()}%"
@@ -76,8 +80,14 @@ def get_products(
 
 
 @router.get("/summary/stats")
-def get_inventory_stats(db: Session = Depends(get_db)):
-    products = db.query(Product).all()
+def get_inventory_stats(
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
+    q = db.query(Product)
+    if owner_id is not None:
+        q = q.filter(Product.owner_id == owner_id)
+    products = q.all()
     total_products = len(products)
     total_value = sum(p.stock * p.cost_price for p in products)
     low_stock = sum(1 for p in products if 0 < p.stock <= p.min_stock)
@@ -99,18 +109,30 @@ def get_inventory_stats(db: Session = Depends(get_db)):
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
-def get_product(product_id: int, db: Session = Depends(get_db)):
-    product = db.query(Product).filter(Product.id == product_id).first()
+def get_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
+    q = db.query(Product).filter(Product.id == product_id)
+    if owner_id is not None:
+        q = q.filter(Product.owner_id == owner_id)
+    product = q.first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     return product
 
 
 @router.post("/", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
-def create_product(product_in: ProductCreate, db: Session = Depends(get_db)):
+def create_product(
+    product_in: ProductCreate,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
     now = utcnow_naive()
     product = Product(
         **product_in.model_dump(),
+        owner_id=owner_id,
         created_at=now,
         updated_at=now,
     )
@@ -125,8 +147,12 @@ def update_product(
     product_id: int,
     product_in: ProductUpdate,
     db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
 ):
-    product = db.query(Product).filter(Product.id == product_id).first()
+    q = db.query(Product).filter(Product.id == product_id)
+    if owner_id is not None:
+        q = q.filter(Product.owner_id == owner_id)
+    product = q.first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
@@ -140,8 +166,15 @@ def update_product(
 
 
 @router.delete("/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_product(product_id: int, db: Session = Depends(get_db)):
-    product = db.query(Product).filter(Product.id == product_id).first()
+def delete_product(
+    product_id: int,
+    db: Session = Depends(get_db),
+    owner_id: Optional[int] = Depends(get_active_owner_id),
+):
+    q = db.query(Product).filter(Product.id == product_id)
+    if owner_id is not None:
+        q = q.filter(Product.owner_id == owner_id)
+    product = q.first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 

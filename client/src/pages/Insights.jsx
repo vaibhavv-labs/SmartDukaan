@@ -125,6 +125,9 @@ export default function Insights() {
   const totalCapitalAtRisk = activeInsights.reduce((s, i) => s + i.capitalAtRisk, 0);
 
   const briefingText = useMemo(() => {
+    if (loading) {
+      return language === 'hi' ? '"स्टोर विश्लेषण लोड हो रहा है..."' : '"Loading store briefing..."';
+    }
     if (dashStats) {
       if (language === 'hi') {
         return `"आज ${formatCurrency(dashStats.today_sales)} की बिक्री हुई (${dashStats.today_orders} बिल)। कुल बकाया उधार ${formatCurrency(dashStats.pending_udhaar)} है (${dashStats.high_risk_customers} हाई-रिस्क ग्राहक)। ${dashStats.expiring_soon_count} प्रोडक्ट्स जल्द एक्सपायर हो रहे हैं और ${dashStats.low_stock_count} आइटम कम स्टॉक पर हैं।"`;
@@ -134,7 +137,7 @@ export default function Insights() {
     return language === 'hi'
       ? '"आज ₹1,203 की बिक्री हुई, 8 बिल बने। Parle-G और Maggi सबसे ज़्यादा बिके। ₹630 उधार में गया। Ramesh Kaka ₹480 और Sunita Devi ₹150। 2 प्रोडक्ट्स (Amul Milk, Bread) 3-4 दिन में एक्सपायर हो रहे हैं। जल्दी बेचने का प्लान बनाओ।"'
       : '"Today\'s revenue was ₹1,203 across 8 bills. Parle-G and Maggi were top sellers. ₹630 went on credit: Ramesh Kaka ₹480 and Sunita Devi ₹150. Two items (Amul Milk, Bread) are expiring soon. Plan a quick sale."';
-  }, [dashStats, language]);
+  }, [dashStats, language, loading]);
 
   const handleRecalculate = async () => {
     setRecalculating(true);

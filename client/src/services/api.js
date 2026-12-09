@@ -32,7 +32,9 @@ async function request(endpoint, options = {}) {
       const msg = Array.isArray(errData.detail)
         ? errData.detail.map((d) => d.msg).join(', ')
         : errData.detail || `HTTP Error ${res.status}`;
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
     }
     if (res.status === 204) return null;
     return await res.json();
@@ -57,13 +59,45 @@ function buildUploadBody(fileOrFormData) {
 
 export const api = {
   // 0. Auth & Profile
-  login: (username, password) =>
-    request('/auth/login', { method: 'POST', body: { username, password } }),
-  register: (data) =>
-    request('/auth/register', { method: 'POST', body: data }),
+  login: async (username, password, role = undefined) => {
+    const res = await request('/auth/login', {
+      method: 'POST',
+      body: role ? { username, password, role } : { username, password },
+    });
+    if (typeof window !== 'undefined' && res?.access_token) {
+      window.localStorage.setItem('kiranamind_token', res.access_token);
+      if (res.user) window.localStorage.setItem('kiranamind_user', JSON.stringify(res.user));
+    }
+    return res;
+  },
+  register: async (data) => {
+    const res = await request('/auth/register', { method: 'POST', body: data });
+    if (typeof window !== 'undefined' && res?.access_token) {
+      window.localStorage.setItem('kiranamind_token', res.access_token);
+      if (res.user) window.localStorage.setItem('kiranamind_user', JSON.stringify(res.user));
+    }
+    return res;
+  },
   getMe: () => request('/auth/me'),
   updateProfile: (data) =>
     request('/auth/profile', { method: 'PUT', body: data }),
+  forgotPassword: (data) =>
+    request('/auth/forgot-password', { method: 'POST', body: data }),
+  resetPassword: (currentPassword, newPassword) =>
+    request('/auth/reset-password', {
+      method: 'POST',
+      body: { current_password: currentPassword, new_password: newPassword },
+    }),
+  getAccountSummary: () => request('/auth/account-summary'),
+  deleteAccount: () => request('/auth/account', { method: 'DELETE' }),
+  getAdminShopOwners: () => request('/admin/shop-owners'),
+  adminResetOwnerPassword: (ownerId, newPassword) =>
+    request(`/admin/shop-owners/${ownerId}/reset-password`, {
+      method: 'POST',
+      body: { new_password: newPassword },
+    }),
+  adminRemoveShopOwner: (ownerId) =>
+    request(`/admin/shop-owners/${ownerId}`, { method: 'DELETE' }),
 
   // 1. Health & Dashboard
   getHealth: () => request('/health'),
