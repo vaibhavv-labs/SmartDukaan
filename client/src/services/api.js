@@ -1,35 +1,40 @@
 /**
- * KiranaMind AI — Unified Backend API Client
+ * KiranaMind AI - Unified Backend API Client
  * Connects frontend to the FastAPI + SQLite backend with seamless error handling.
  */
 
-const API_BASE_URL = 'http://localhost:8000/api/v1';
+const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
 
 async function request(endpoint, options = {}) {
   const url = `${API_BASE_URL}${endpoint}`;
-  const config = {
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
-    ...options,
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const token = typeof window !== 'undefined' ? window.localStorage.getItem('kiranamind_token') : null;
+
+  const headers = {
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(options.headers || {}),
   };
 
-  if (config.body && typeof config.body === 'object' && !(config.body instanceof FormData)) {
-    config.body = JSON.stringify(config.body);
-  }
+  const config = {
+    ...options,
+    headers,
+  };
 
-  // If using FormData, let browser set multipart boundary
-  if (config.body instanceof FormData) {
-    delete config.headers['Content-Type'];
+  if (config.body != null && typeof config.body === 'object' && !isFormData) {
+    config.body = JSON.stringify(config.body);
   }
 
   try {
     const res = await fetch(url, config);
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.detail || `HTTP Error ${res.status}`);
+      const msg = Array.isArray(errData.detail)
+        ? errData.detail.map((d) => d.msg).join(', ')
+        : errData.detail || `HTTP Error ${res.status}`;
+      throw new Error(msg);
     }
+    if (res.status === 204) return null;
     return await res.json();
   } catch (error) {
     console.warn(`[API] Failed request to ${endpoint}:`, error.message);
@@ -37,7 +42,29 @@ async function request(endpoint, options = {}) {
   }
 }
 
+function buildUploadBody(fileOrFormData) {
+  if (!fileOrFormData) return undefined;
+  if (typeof FormData !== 'undefined' && fileOrFormData instanceof FormData) {
+    return fileOrFormData;
+  }
+  if (typeof File !== 'undefined' && fileOrFormData instanceof File) {
+    const fd = new FormData();
+    fd.append('file', fileOrFormData);
+    return fd;
+  }
+  return undefined;
+}
+
 export const api = {
+  // 0. Auth & Profile
+  login: (username, password) =>
+    request('/auth/login', { method: 'POST', body: { username, password } }),
+  register: (data) =>
+    request('/auth/register', { method: 'POST', body: data }),
+  getMe: () => request('/auth/me'),
+  updateProfile: (data) =>
+    request('/auth/profile', { method: 'PUT', body: data }),
+
   // 1. Health & Dashboard
   getHealth: () => request('/health'),
   getDashboardStats: () => request('/dashboard/stats'),
@@ -50,6 +77,7 @@ export const api = {
     if (params.stock_status && params.stock_status !== 'all') q.append('stock_status', params.stock_status);
     if (params.sort_by) q.append('sort_by', params.sort_by);
     if (params.sort_dir) q.append('sort_dir', params.sort_dir);
+    if (params.limit) q.append('limit', params.limit);
     const qs = q.toString() ? `?${q.toString()}` : '';
     return request(`/inventory/${qs}`);
   },
@@ -62,7 +90,10 @@ export const api = {
   // 3. Sales & Billing
   getSales: (params = {}) => {
     const q = new URLSearchParams();
-    if (params.payment_mode) q.append('payment_mode', params.payment_mode);
+    if (params.payment_mode && params.payment_mode !== 'all') {
+      q.append('payment_mode', params.payment_mode);
+    }
+    if (params.limit) q.append('limit', params.limit);
     const qs = q.toString() ? `?${q.toString()}` : '';
     return request(`/sales/${qs}`);
   },
@@ -101,12 +132,14 @@ export const api = {
   // 6. AI Multi-Modal
   parseVoiceBilling: (audioText, language = 'hinglish') =>
     request('/ai/voice-billing', { method: 'POST', body: { audio_text: audioText, language } }),
-  scanWholesalerBill: (formData) =>
-    request('/ai/scan-bill', { method: 'POST', body: formData || {} }),
+  scanWholesalerBill: (fileOrFormData) =>
+    request('/ai/scan-bill', { method: 'POST', body: buildUploadBody(fileOrFormData) }),
   applyScannedBill: (items) =>
     request('/ai/scan-bill/apply', { method: 'POST', body: { items } }),
-  scanKhataSheet: (formData) =>
-    request('/ai/scan-khata', { method: 'POST', body: formData || {} }),
+  scanKhataSheet: (fileOrFormData) =>
+    request('/ai/scan-khata', { method: 'POST', body: buildUploadBody(fileOrFormData) }),
+  applyScannedKhata: (entries) =>
+    request('/ai/scan-khata/apply', { method: 'POST', body: { entries } }),
   askCopilot: (message, conversationHistory = []) =>
     request('/ai/chat', { method: 'POST', body: { message, conversation_history: conversationHistory } }),
 };

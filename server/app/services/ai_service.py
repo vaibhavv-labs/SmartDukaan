@@ -5,98 +5,254 @@ Handwritten Khata parsing, and Conversational Q&A Store Assistant.
 """
 
 import re
-from typing import Dict, Any, List
+from datetime import date, datetime
+from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy.orm import Session
-from app.models import Product, Customer, Sale, SaleItem
+from app.models import Product, Customer, Sale
+from app.services.intelligence import get_dead_stock_products, utcnow_naive
+
+NUM_WORDS = {
+    "ek": 1.0, "ik": 1.0, "one": 1.0, "a": 1.0,
+    "do": 2.0, "two": 2.0,
+    "teen": 3.0, "three": 3.0,
+    "char": 4.0, "chaar": 4.0, "four": 4.0,
+    "paanch": 5.0, "panch": 5.0, "five": 5.0,
+    "che": 6.0, "chhah": 6.0, "six": 6.0,
+    "saat": 7.0, "seven": 7.0,
+    "aath": 8.0, "eight": 8.0,
+    "nau": 9.0, "nine": 9.0,
+    "das": 10.0, "ten": 10.0,
+    "half": 0.5, "aadha": 0.5, "adha": 0.5,
+}
+
+HINGLISH_ALIASES = {
+    "tel": "oil",
+    "cheeni": "sugar",
+    "chini": "sugar",
+    "namak": "salt",
+    "doodh": "milk",
+    "dudh": "milk",
+    "aata": "atta",
+    "chai": "tea",
+    "sabun": "soap",
+    "biskut": "biscuit",
+    "biscuits": "biscuit",
+    "noodles": "noodle",
+    "dahi": "butter",
+    "makhan": "butter",
+}
+
+UNIT_TOKENS = {
+    "kg", "kilo", "gm", "g", "pkt", "packet", "packets",
+    "pcs", "pc", "piece", "bottle", "bottles", "ltr", "l", "ml", "bag", "jar",
+}
+
+FILLER_WORDS = {
+    "ko", "ji", "bhai", "aur", "and", "mein", "me", "dena", "de", "do",
+    "chahiye", "udhaar", "udhar", "cash", "upi", "nagad", "credit", "khata",
+    "baaki", "phonepe", "gpay", "paytm", "online", "walk-in",
+}
+
+
+def _clean_tokens(text: str) -> List[str]:
+    cleaned = re.sub(r"[()\[\],.\-_/]+", " ", text.lower())
+    raw_tokens = [t for t in cleaned.split() if t]
+    return [HINGLISH_ALIASES.get(t, t) for t in raw_tokens]
+
+
+def _detect_customer(text_lower: str, customers: List[Customer]) -> Tuple[Optional[Customer], str, str]:
+    """
+    Detect customer from transcript and return (customer_obj, customer_name, remaining_text).
+    """
+    # 1. Exact full name match (longest first)
+    for c in sorted(customers, key=lambda x: len(x.name), reverse=True):
+        c_lower = c.name.lower()
+        if re.search(rf"\b{re.escape(c_lower)}\b", text_lower):
+            remaining = re.sub(rf"\b{re.escape(c_lower)}\b", " ", text_lower, count=1)
+            return c, c.name, remaining
+
+    # 2. First name match when unambiguous (e.g. "Rahul ko ...")
+    words = re.findall(r"[a-z]+", text_lower)
+    if words:
+        first_word = words[0]
+        if first_word not in NUM_WORDS and first_word not in UNIT_TOKENS and first_word not in FILLER_WORDS:
+            first_name_matches = [
+                c for c in customers if c.name.lower().split()[0] == first_word
+            ]
+            if len(first_name_matches) == 1:
+                c = first_name_matches[0]
+                remaining = re.sub(rf"\b{re.escape(first_word)}\b", " ", text_lower, count=1)
+                return c, c.name, remaining
+
+    # 3. Pattern "<Name> [Surname] ko/ji/bhai" or "<First> <Last> <qty> ..."
+    name_match = re.match(
+        r"^\s*([a-z]+(?:\s+[a-z]+)?)\s+(?:ko|ji|bhai)\b",
+        text_lower,
+    )
+    if name_match:
+        cand = name_match.group(1).strip()
+        cand_words = cand.split()
+        if cand_words[0] not in NUM_WORDS and cand_words[0] not in FILLER_WORDS:
+            remaining = text_lower[name_match.end():]
+            return None, " ".join(w.capitalize() for w in cand_words), remaining
+
+    # 4. Pattern "<First> <Last> <number>" (e.g. "Anita Gupta 2 packet Kurkure...")
+    lead_pair = re.match(r"^\s*([a-z]+)\s+([a-z]+)\s+(?=\d|\b(?:" + "|".join(NUM_WORDS.keys()) + r")\b)", text_lower)
+    if lead_pair:
+        w1, w2 = lead_pair.group(1), lead_pair.group(2)
+        if w1 not in NUM_WORDS and w1 not in FILLER_WORDS and w2 not in UNIT_TOKENS and w2 not in FILLER_WORDS:
+            remaining = text_lower[lead_pair.end():]
+            return None, f"{w1.capitalize()} {w2.capitalize()}", remaining
+
+    return None, "Walk-in Customer", text_lower
+
+
+def _split_into_clauses(text: str) -> List[str]:
+    # Strip trailing/leading payment and connector words
+    cleaned = re.sub(r"\b(udhaar|udhar|baaki|credit|khata|upi|phonepe|gpay|paytm|online|cash|nagad|mein|me|dena|ko|ji|bhai)\b", " ", text)
+    # Split by 'aur', 'and', ',', '+', '&'
+    parts = re.split(r"\b(?:aur|and)\b|[,+&]", cleaned)
+    clauses: List[str] = []
+    num_word_pat = "|".join(NUM_WORDS.keys())
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        # Also split if two quantities appear back-to-back in one phrase (e.g. "2 parle-g 1 maggi")
+        subparts = re.split(
+            rf"(?<!^)\s+(?=(?:\d+(?:\.\d+)?|\b(?:{num_word_pat})\b)\s+(?:(?:{'|'.join(UNIT_TOKENS)})\s+)?[a-z])",
+            part,
+        )
+        for sp in subparts:
+            sp = sp.strip()
+            if sp:
+                clauses.append(sp)
+    return clauses
+
+
+def _extract_qty_and_unit(clause: str, default_unit: str) -> Tuple[float, str]:
+    # Numeric quantity: "2 packet ...", "1.5 kg ...", "2 ..."
+    num_match = re.search(
+        r"\b(\d+(?:\.\d+)?)\s*(kg|kilo|gm|g|pkt|packet|packets|pcs|pc|bottle|bottles|ltr|l|ml|bag|jar)?\b",
+        clause,
+    )
+    if num_match:
+        qty = float(num_match.group(1))
+        unit = num_match.group(2) or default_unit
+        unit = {"packets": "pkt", "packet": "pkt", "bottles": "bottle", "kilo": "kg"}.get(unit, unit)
+        return qty, unit
+
+    # Word quantity: "ek", "do", "teen", "aadha"
+    tokens = _clean_tokens(clause)
+    for idx, tok in enumerate(tokens):
+        if tok in NUM_WORDS:
+            qty = NUM_WORDS[tok]
+            unit = default_unit
+            if idx + 1 < len(tokens) and tokens[idx + 1] in UNIT_TOKENS:
+                u = tokens[idx + 1]
+                unit = {"packets": "pkt", "packet": "pkt", "bottles": "bottle", "kilo": "kg"}.get(u, u)
+            return qty, unit
+
+    return 1.0, default_unit
+
+
+def _score_product(clause_tokens: List[str], clause_text: str, product: Product) -> float:
+    p_tokens = [
+        t for t in _clean_tokens(product.name)
+        if t not in UNIT_TOKENS and not re.fullmatch(r"\d+(?:g|kg|ml|l)?", t) and len(t) > 1
+    ]
+    if not p_tokens:
+        return 0.0
+
+    content_tokens = [
+        t for t in clause_tokens
+        if t not in NUM_WORDS and t not in UNIT_TOKENS and not re.fullmatch(r"\d+(?:\.\d+)?", t)
+    ]
+    if not content_tokens:
+        return 0.0
+
+    # Normalize full product base name without unit parentheticals
+    p_base = re.sub(r"\([^)]*\)", "", product.name.lower()).strip()
+    if p_base and p_base in clause_text:
+        return 100.0 + len(p_base)
+
+    matched = 0
+    brand_match = False
+    for ct in content_tokens:
+        for idx, pt in enumerate(p_tokens):
+            if ct == pt or (len(ct) >= 4 and (ct in pt or pt in ct)):
+                matched += 1
+                if idx == 0:
+                    brand_match = True
+                break
+
+    if matched == 0:
+        return 0.0
+
+    # Score rewards higher proportion of matched tokens and brand match, slightly prefers concise names
+    coverage = matched / len(p_tokens)
+    score = (matched * 20.0) + (coverage * 15.0) + (10.0 if brand_match else 0.0) - (len(p_tokens) * 0.5)
+    return score
 
 
 def parse_voice_to_bill(transcript: str, db: Session) -> Dict[str, Any]:
     """
     Parses natural spoken voice transcripts (Hindi, Hinglish, English) into
     structured bill line items, payment mode, customer, and totals.
-    
-    Examples:
-    - "Rahul ko 2 Parle-G aur 1kg chawal udhaar"
-    - "Anita 3 packet maggi cash"
-    - "Suresh ji 2 packet amul milk aur ek dahi UPI"
-    - "5 packet biscuit aur 2 soap"
     """
-    text_lower = transcript.lower()
+    text_lower = transcript.lower().strip()
 
     # 1. Detect Payment Mode
     payment_mode = "Cash"
-    if any(k in text_lower for k in ["udhaar", "udhar", "baaki", "credit", "khata"]):
+    if re.search(r"\b(udhaar|udhar|baaki|credit|khata)\b", text_lower):
         payment_mode = "Udhaar"
-    elif any(k in text_lower for k in ["upi", "phonepe", "gpay", "paytm", "online"]):
+    elif re.search(r"\b(upi|phonepe|gpay|paytm|online)\b", text_lower):
         payment_mode = "UPI"
-    elif "cash" in text_lower or "nagad" in text_lower:
+    elif re.search(r"\b(cash|nagad)\b", text_lower):
         payment_mode = "Cash"
 
-    # 2. Detect Customer Name (look for match in Customer database or leading name)
+    # 2. Detect Customer Name
     customers = db.query(Customer).all()
-    detected_customer = None
-    for c in customers:
-        if c.name.lower() in text_lower:
-            detected_customer = c
-            break
+    detected_customer, customer_name, item_text = _detect_customer(text_lower, customers)
 
-    customer_name = detected_customer.name if detected_customer else "Walk-in Customer"
-    if not detected_customer:
-        # Check patterns like "<Name> ko ..." or "<Name> ji ..."
-        name_match = re.search(r"^([a-z]+)\s+(ko|ji|bhai)", text_lower)
-        if name_match:
-            customer_name = name_match.group(1).capitalize()
-
-    # 3. Match Products against Inventory
+    # 3. Clause-based Product Matching against Inventory
     products = db.query(Product).all()
-    parsed_items = []
-    total_amount = 0.0
+    clauses = _split_into_clauses(item_text)
+    if not clauses:
+        clauses = [item_text]
 
-    # Keyword mapping for common Hindi/Hinglish numerals
-    num_words = {
-        "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "panch": 5,
-        "che": 6, "saat": 7, "aath": 8, "nau": 9, "das": 10, "one": 1, "two": 2,
-        "three": 3, "four": 4, "five": 5, "half": 0.5, "aadha": 0.5, "adha": 0.5
-    }
+    aggregated_items: Dict[int, Dict[str, Any]] = {}
+    for clause in clauses:
+        clause_tokens = _clean_tokens(clause)
+        best_product: Optional[Product] = None
+        best_score = 0.0
 
-    # Search for items mentioned in transcript
-    for p in products:
-        p_name_lower = p.name.lower()
-        # Check if product name or key token appears in transcript
-        tokens = [t for t in p_name_lower.split() if len(t) > 2]
-        is_matched = p_name_lower in text_lower or any(t in text_lower for t in tokens if t not in ["packet", "gram", "white", "pure"])
+        for p in products:
+            score = _score_product(clause_tokens, clause, p)
+            if score > best_score:
+                best_score = score
+                best_product = p
 
-        if is_matched:
-            # Extract quantity near product name
-            qty = 1.0
-            unit = p.unit or "pcs"
-
-            # Check for patterns like "2 packet <name>", "1kg <name>", "3 <name>"
-            qty_match = re.search(r"(\d+(\.\d+)?)\s*(kg|kilo|gm|pkt|packet|pcs|bottle|ltr)?\s*" + re.escape(tokens[0] if tokens else p_name_lower), text_lower)
-            if qty_match:
-                qty = float(qty_match.group(1))
-                if qty_match.group(3):
-                    unit = qty_match.group(3)
+        if best_product and best_score >= 15.0:
+            qty, unit = _extract_qty_and_unit(clause, best_product.unit or "pcs")
+            if best_product.id in aggregated_items:
+                aggregated_items[best_product.id]["quantity"] += qty
+                aggregated_items[best_product.id]["subtotal"] = round(
+                    aggregated_items[best_product.id]["quantity"] * best_product.sell_price, 2
+                )
             else:
-                # Check written number words
-                for word, val in num_words.items():
-                    if f"{word} {tokens[0]}" in text_lower or f"{word} packet {tokens[0]}" in text_lower or f"{word}kg {tokens[0]}" in text_lower:
-                        qty = float(val)
-                        break
+                aggregated_items[best_product.id] = {
+                    "product_id": best_product.id,
+                    "product_name": best_product.name,
+                    "quantity": qty,
+                    "unit": unit,
+                    "unit_price": best_product.sell_price,
+                    "subtotal": round(qty * best_product.sell_price, 2),
+                }
 
-            subtotal = round(qty * p.sell_price, 2)
-            total_amount += subtotal
+    parsed_items = list(aggregated_items.values())
 
-            parsed_items.append({
-                "product_id": p.id,
-                "product_name": p.name,
-                "quantity": qty,
-                "unit": unit,
-                "unit_price": p.sell_price,
-                "subtotal": subtotal,
-            })
-
-    # If no catalog products matched directly, create a fallback entry
+    # Fallback if no catalog products matched directly
     if not parsed_items:
         parsed_items.append({
             "product_id": None,
@@ -106,7 +262,11 @@ def parse_voice_to_bill(transcript: str, db: Session) -> Dict[str, Any]:
             "unit_price": 50.0,
             "subtotal": 50.0,
         })
-        total_amount = 50.0
+        confidence = 0.62
+    else:
+        confidence = 0.94
+
+    total_amount = round(sum(item["subtotal"] for item in parsed_items), 2)
 
     return {
         "original_text": transcript,
@@ -114,71 +274,70 @@ def parse_voice_to_bill(transcript: str, db: Session) -> Dict[str, Any]:
         "customer_id": detected_customer.id if detected_customer else None,
         "payment_mode": payment_mode,
         "items": parsed_items,
-        "total_amount": round(total_amount, 2),
-        "confidence_score": 0.94,
+        "total_amount": total_amount,
+        "confidence_score": confidence,
     }
 
 
 def parse_wholesaler_bill(file_name: str, db: Session) -> Dict[str, Any]:
     """
     Simulates VLM / OCR extraction for printed wholesaler invoices.
-    Extracts distributor info, invoice date, and structured line items with wholesale cost prices.
+    Aligns product names with catalog items so inventory updates cleanly without duplicates.
     """
-    # Realistic parsed wholesaler bill demo
     parsed_items = [
         {
-            "product_name": "Aashirvaad Shudh Chakki Atta 5kg",
-            "quantity": 20.0,
-            "unit": "pkt",
-            "cost_price": 210.0,
-            "mrp": 245.0,
-            "total": 4200.0,
-            "category": "Grains & Flours"
+            "product_name": "Aashirvaad Atta (5kg)",
+            "quantity": 10.0,
+            "unit": "pcs",
+            "cost_price": 245.0,
+            "mrp": 310.0,
+            "total": 2450.0,
+            "category": "Grocery",
         },
         {
-            "product_name": "Tata Salt 1kg",
-            "quantity": 50.0,
+            "product_name": "Tata Salt (1kg)",
+            "quantity": 30.0,
             "unit": "pkt",
             "cost_price": 22.0,
             "mrp": 28.0,
-            "total": 1100.0,
-            "category": "Spices & Seasoning"
+            "total": 660.0,
+            "category": "Grocery",
         },
         {
-            "product_name": "Fortune Sunlite Refined Oil 1L",
-            "quantity": 30.0,
+            "product_name": "Fortune Oil (1L)",
+            "quantity": 15.0,
+            "unit": "bottle",
+            "cost_price": 138.0,
+            "mrp": 170.0,
+            "total": 2070.0,
+            "category": "Grocery",
+        },
+        {
+            "product_name": "Maggi Noodles",
+            "quantity": 48.0,
             "unit": "pkt",
-            "cost_price": 125.0,
-            "mrp": 145.0,
-            "total": 3750.0,
-            "category": "Oils & Ghee"
-        },
-        {
-            "product_name": "Maggi 2-Minute Noodles 70g",
-            "quantity": 96.0,
-            "unit": "pcs",
             "cost_price": 11.5,
             "mrp": 14.0,
-            "total": 1104.0,
-            "category": "Packaged Food"
+            "total": 552.0,
+            "category": "Instant Food",
         },
         {
-            "product_name": "Dettol Original Soap 75g",
-            "quantity": 48.0,
+            "product_name": "Dettol Soap",
+            "quantity": 24.0,
             "unit": "pcs",
-            "cost_price": 32.0,
-            "mrp": 40.0,
-            "total": 1536.0,
-            "category": "Personal Care"
-        }
+            "cost_price": 30.0,
+            "mrp": 42.0,
+            "total": 720.0,
+            "category": "Personal Care",
+        },
     ]
 
-    total_amount = sum(item["total"] for item in parsed_items)
+    total_amount = round(sum(item["total"] for item in parsed_items), 2)
 
     return {
         "supplier_name": "Mahalaxmi FMCG Wholesalers Ltd.",
-        "bill_number": "INV-2026-8841",
-        "bill_date": "2026-10-22",
+        "bill_number": f"INV-{date.today().strftime('%Y%m')}-8841",
+        "bill_date": date.today().isoformat(),
         "items": parsed_items,
         "total_amount": total_amount,
         "status": "success",
@@ -188,76 +347,86 @@ def parse_wholesaler_bill(file_name: str, db: Session) -> Dict[str, Any]:
 def parse_khata_sheet(file_name: str, db: Session) -> Dict[str, Any]:
     """
     Simulates Handwritten Khata Page VLM Parser.
-    Extracts handwritten customer ledger entries into digital debt records.
+    Extracts handwritten customer ledger entries into structured debt records.
     """
     entries = [
-        {"customer_name": "Rahul Verma", "amount": 350.0, "note": "2kg cheeni + 1 refined oil", "type": "GIVEN"},
-        {"customer_name": "Anita Gupta", "amount": 620.0, "note": "Masala + Atta bag", "type": "GIVEN"},
-        {"customer_name": "Suresh Patel", "amount": 500.0, "note": "Purana udhaar jama (Cash)", "type": "RECEIVED"},
-        {"customer_name": "Vikram Singh", "amount": 180.0, "note": "Doodh dahi", "type": "GIVEN"}
+        {"customer_name": "Rahul Sharma", "amount": 350.0, "note": "2kg cheeni + 1 refined oil", "type": "GIVEN"},
+        {"customer_name": "Anjali Gupta", "amount": 620.0, "note": "Masala + Atta bag", "type": "GIVEN"},
+        {"customer_name": "Suresh Bhai", "amount": 500.0, "note": "Purana udhaar jama (Cash)", "type": "RECEIVED"},
+        {"customer_name": "Vikram Singh", "amount": 180.0, "note": "Doodh dahi", "type": "GIVEN"},
     ]
+    total_given = round(sum(e["amount"] for e in entries if e["type"] == "GIVEN"), 2)
+    total_received = round(sum(e["amount"] for e in entries if e["type"] == "RECEIVED"), 2)
     return {
         "entries": entries,
-        "total_given": 1150.0,
-        "total_received": 500.0,
-        "status": "success"
+        "total_given": total_given,
+        "total_received": total_received,
+        "status": "success",
     }
 
 
 def answer_store_query(query: str, db: Session) -> Dict[str, Any]:
     """
     Natural Language Business Q&A (Speech-to-SQL & Assistant Copilot)
-    Answers questions about profits, sales, dead stock, and pending khata.
+    Answers questions about profits, sales, dead stock, expiry, and pending khata.
     """
-    q_lower = query.lower()
+    q_lower = query.lower().strip()
+    today = date.today()
+    now = utcnow_naive()
 
-    # Total sales
-    if any(k in q_lower for k in ["sale", "bikri", "revenue", "kamai", "aaj"]):
-        sales = db.query(Sale).all()
-        total_rev = sum(s.total_amount for s in sales)
-        total_orders = len(sales)
+    # 1. Expiry
+    if re.search(r"\b(expiry|expire|expired|kharab)\b", q_lower):
+        products = db.query(Product).all()
+        expiring = [
+            p for p in products
+            if p.stock > 0 and p.expiry_date and (p.expiry_date - today).days <= 15
+        ]
+        names = ", ".join(p.name for p in expiring[:4]) if expiring else "koi item nahi"
         return {
-            "reply": f"Dukan ki kul bikri abhi tak ₹{total_rev:,.2f} hai ({total_orders} bills). Aaj cash flow majboot hai!",
-            "suggested_actions": ["View Sales History", "Download Day Report"],
-            "data_snapshot": {"total_revenue": total_rev, "orders": total_orders}
+            "reply": f"{len(expiring)} products agle 15 dino me expire hone wale ya expired hain ({names}). Inhe discount shelf ya bundle offer par laga kar capital save karein.",
+            "suggested_actions": ["View Expiry Alerts", "Apply 20% Bundle Discount"],
+            "data_snapshot": {"expiring_count": len(expiring)},
         }
 
-    # Udhaar / Khata
-    elif any(k in q_lower for k in ["udhaar", "khata", "baaki", "pending", "debt"]):
+    # 2. Dead stock or low stock (checked before khata so "khatam" never collides with "khata")
+    if re.search(r"\b(dead\s*stock|low\s*stock|stock|khatam|reorder|out\s*of\s*stock)\b", q_lower):
+        low_stock = db.query(Product).filter(Product.stock <= Product.min_stock).all()
+        dead_stock = get_dead_stock_products(db, now=now)
+        names = ", ".join(f"{p.name} ({p.stock} {p.unit})" for p in low_stock[:4]) or "None"
+        return {
+            "reply": f"{len(low_stock)} items low stock par hain ({names}) aur {len(dead_stock)} items dead stock me hain. Reorder list use karke stock update karein.",
+            "suggested_actions": ["Generate Reorder List", "Go to Inventory"],
+            "data_snapshot": {"low_stock_count": len(low_stock), "dead_stock_count": len(dead_stock)},
+        }
+
+    # 3. Udhaar / Khata
+    if re.search(r"\b(udhaar|udhar|khata|baaki|pending|debt|credit)\b", q_lower):
         customers = db.query(Customer).all()
         total_pending = sum(c.pending_amount for c in customers)
         top_debtors = sorted(customers, key=lambda x: x.pending_amount, reverse=True)[:3]
-        debtor_names = ", ".join([f"{c.name} (₹{c.pending_amount})" for c in top_debtors])
+        debtor_names = ", ".join(f"{c.name} (₹{c.pending_amount:,.0f})" for c in top_debtors)
         return {
             "reply": f"Kul pending udhaar ₹{total_pending:,.2f} hai. Sabse zyada baaki: {debtor_names}. Kya main inko WhatsApp reminder bhejoon?",
             "suggested_actions": ["Send Reminders", "Open Khata Book"],
-            "data_snapshot": {"total_pending": total_pending, "top_debtors": [c.name for c in top_debtors]}
+            "data_snapshot": {"total_pending": round(total_pending, 2), "top_debtors": [c.name for c in top_debtors]},
         }
 
-    # Dead stock or low stock
-    elif any(k in q_lower for k in ["dead stock", "stock", "khatam", "reorder", "low stock"]):
-        low_stock = db.query(Product).filter(Product.stock <= Product.min_stock).all()
-        names = ", ".join([f"{p.name} ({p.stock} {p.unit})" for p in low_stock[:4]])
+    # 4. Total sales / Today's sales
+    if re.search(r"\b(sale|sales|bikri|revenue|kamai|aaj|bill|bills|earning)\b", q_lower):
+        sales = db.query(Sale).all()
+        total_rev = sum(s.total_amount for s in sales)
+        today_start = datetime(now.year, now.month, now.day)
+        today_sales = [s for s in sales if s.created_at and s.created_at >= today_start]
+        today_rev = sum(s.total_amount for s in today_sales)
         return {
-            "reply": f"{len(low_stock)} items low stock par hain: {names}. Aap distributor ko reorder bhejne ke liye Smart Reorder use kar sakte hain.",
-            "suggested_actions": ["Generate Reorder List", "Go to Inventory"],
-            "data_snapshot": {"low_stock_count": len(low_stock)}
-        }
-
-    # Expiry
-    elif any(k in q_lower for k in ["expiry", "expire", "kharab"]):
-        products = db.query(Product).all()
-        expiring = [p for p in products if p.expiry_date and (p.expiry_date - date.today()).days <= 15]
-        return {
-            "reply": f"{len(expiring)} products agle 15 dino me expire hone wale hain. Inhe discount shelf ya bundle offer par laga kar capital save karein.",
-            "suggested_actions": ["View Expiry Alerts", "Apply 20% Bundle Discount"],
-            "data_snapshot": {"expiring_count": len(expiring)}
+            "reply": f"Aaj ki bikri ₹{today_rev:,.2f} ({len(today_sales)} bills) hai, aur kul recorded bikri ₹{total_rev:,.2f} ({len(sales)} bills) hai.",
+            "suggested_actions": ["View Sales History", "Download Day Report"],
+            "data_snapshot": {"today_revenue": round(today_rev, 2), "total_revenue": round(total_rev, 2), "orders": len(sales)},
         }
 
     # Default general business advice
-    else:
-        return {
-            "reply": f"Aapka sawal '{query}' samjha gaya. KiranaMind AI aapki dukan ka data analyse kar raha hai. Aap sales, expiry, udhaar, ya dead stock ke bare me kuch bhi pooch sakte hain.",
-            "suggested_actions": ["Aaj ki bikri?", "Kitna udhaar baaki hai?", "Kaunsa stock khatam ho raha hai?"],
-            "data_snapshot": {}
-        }
+    return {
+        "reply": f"Aapka sawal '{query}' samjha gaya. KiranaMind AI aapki dukan ka data analyse kar raha hai. Aap sales, expiry, udhaar, ya dead stock ke bare me kuch bhi pooch sakte hain.",
+        "suggested_actions": ["Aaj ki bikri?", "Kitna udhaar baaki hai?", "Kaunsa stock khatam ho raha hai?"],
+        "data_snapshot": {},
+    }

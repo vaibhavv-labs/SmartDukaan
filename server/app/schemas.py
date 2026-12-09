@@ -4,15 +4,15 @@ KiranaMind AI — Pydantic Schemas for Request & Response validation
 
 from datetime import datetime, date
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # ==========================================
 # AUTH / USER SCHEMAS
 # ==========================================
 class UserBase(BaseModel):
-    username: str
-    email: str
+    username: str = Field(..., min_length=2, max_length=50)
+    email: str = Field(..., min_length=3, max_length=100)
     full_name: Optional[str] = "Rajesh Sharma"
     store_name: Optional[str] = "Sharma General Store"
     phone: Optional[str] = "9876543210"
@@ -21,7 +21,7 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
-    password: str
+    password: str = Field(..., min_length=4, max_length=128)
 
 
 class UserUpdate(BaseModel):
@@ -36,8 +36,7 @@ class UserResponse(UserBase):
     id: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class Token(BaseModel):
@@ -60,14 +59,14 @@ class LoginRequest(BaseModel):
 # INVENTORY / PRODUCT SCHEMAS
 # ==========================================
 class ProductBase(BaseModel):
-    name: str
+    name: str = Field(..., min_length=1, max_length=150)
     name_hindi: Optional[str] = None
-    category: str
-    stock: float = 0.0
+    category: str = Field(..., min_length=1, max_length=50)
+    stock: float = Field(default=0.0, ge=0)
     unit: str = "pcs"
-    cost_price: float = 0.0
-    sell_price: float = 0.0
-    min_stock: float = 5.0
+    cost_price: float = Field(default=0.0, ge=0)
+    sell_price: float = Field(default=0.0, ge=0)
+    min_stock: float = Field(default=5.0, ge=0)
     expiry_date: Optional[date] = None
     barcode: Optional[str] = None
 
@@ -77,14 +76,14 @@ class ProductCreate(ProductBase):
 
 
 class ProductUpdate(BaseModel):
-    name: Optional[str] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=150)
     name_hindi: Optional[str] = None
-    category: Optional[str] = None
-    stock: Optional[float] = None
+    category: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    stock: Optional[float] = Field(default=None, ge=0)
     unit: Optional[str] = None
-    cost_price: Optional[float] = None
-    sell_price: Optional[float] = None
-    min_stock: Optional[float] = None
+    cost_price: Optional[float] = Field(default=None, ge=0)
+    sell_price: Optional[float] = Field(default=None, ge=0)
+    min_stock: Optional[float] = Field(default=None, ge=0)
     expiry_date: Optional[date] = None
     barcode: Optional[str] = None
 
@@ -95,34 +94,33 @@ class ProductResponse(ProductBase):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ==========================================
 # KHATA / CUSTOMER SCHEMAS
 # ==========================================
 class CustomerBase(BaseModel):
-    name: str
-    phone: str
+    name: str = Field(..., min_length=1, max_length=100)
+    phone: str = Field(..., min_length=5, max_length=20)
     address: Optional[str] = None
-    credit_limit: float = 5000.0
+    credit_limit: float = Field(default=5000.0, ge=0)
 
 
 class CustomerCreate(CustomerBase):
-    pending_amount: Optional[float] = 0.0
+    pending_amount: Optional[float] = Field(default=0.0, ge=0)
 
 
 class CustomerUpdate(BaseModel):
-    name: Optional[str] = None
-    phone: Optional[str] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    phone: Optional[str] = Field(default=None, min_length=5, max_length=20)
     address: Optional[str] = None
-    credit_limit: Optional[float] = None
+    credit_limit: Optional[float] = Field(default=None, ge=0)
 
 
 class KhataTransactionCreate(BaseModel):
     type: str  # "GIVEN" (Udhaar added) or "RECEIVED" (Jama paid)
-    amount: float
+    amount: float = Field(..., gt=0)
     note: Optional[str] = None
     payment_mode: Optional[str] = "Cash"
 
@@ -137,8 +135,7 @@ class KhataTransactionResponse(BaseModel):
     payment_mode: str
     date: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class CustomerResponse(CustomerBase):
@@ -150,8 +147,7 @@ class CustomerResponse(CustomerBase):
     created_at: datetime
     transactions: List[KhataTransactionResponse] = []
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ==========================================
@@ -159,11 +155,11 @@ class CustomerResponse(CustomerBase):
 # ==========================================
 class SaleItemCreate(BaseModel):
     product_id: Optional[int] = None
-    product_name: str
-    quantity: float = 1.0
+    product_name: str = Field(..., min_length=1)
+    quantity: float = Field(default=1.0, gt=0)
     unit: str = "pcs"
-    unit_price: float
-    subtotal: float
+    unit_price: float = Field(..., ge=0)
+    subtotal: float = Field(..., ge=0)
 
 
 class SaleItemResponse(BaseModel):
@@ -175,16 +171,15 @@ class SaleItemResponse(BaseModel):
     unit_price: float
     subtotal: float
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class SaleCreate(BaseModel):
     customer_id: Optional[int] = None
     customer_name: Optional[str] = "Walk-in Customer"
     payment_mode: str = "Cash"  # "Cash", "UPI", "Udhaar"
-    items: List[SaleItemCreate]
-    total_amount: float
+    items: List[SaleItemCreate] = Field(..., min_length=1)
+    total_amount: float = Field(..., ge=0)
     notes: Optional[str] = None
 
 
@@ -200,8 +195,7 @@ class SaleResponse(BaseModel):
     created_at: datetime
     items: List[SaleItemResponse] = []
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ==========================================
@@ -218,8 +212,7 @@ class InsightResponse(BaseModel):
     action_taken: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ==========================================
@@ -268,6 +261,37 @@ class BillScanResponse(BaseModel):
     status: str = "success"
 
 
+class ApplyBillItem(BaseModel):
+    product_name: str = Field(..., min_length=1)
+    quantity: float = Field(..., gt=0)
+    cost_price: float = Field(default=0.0, ge=0)
+    mrp: Optional[float] = Field(default=None, ge=0)
+    category: Optional[str] = "Grocery"
+    unit: Optional[str] = "pkt"
+
+
+class ApplyBillRequest(BaseModel):
+    items: List[ApplyBillItem] = Field(..., min_length=1)
+
+
+class KhataScanEntry(BaseModel):
+    customer_name: str = Field(..., min_length=1)
+    amount: float = Field(..., gt=0)
+    note: Optional[str] = ""
+    type: str = "GIVEN"  # "GIVEN" or "RECEIVED"
+
+
+class KhataScanResponse(BaseModel):
+    entries: List[KhataScanEntry]
+    total_given: float
+    total_received: float
+    status: str = "success"
+
+
+class ApplyKhataRequest(BaseModel):
+    entries: List[KhataScanEntry] = Field(..., min_length=1)
+
+
 class AIChatRequest(BaseModel):
     message: str
     conversation_history: Optional[List[Dict[str, str]]] = []
@@ -285,10 +309,16 @@ class AIChatResponse(BaseModel):
 class DashboardStats(BaseModel):
     today_sales: float
     today_orders: int
+    today_cash: float = 0.0
+    today_upi: float = 0.0
+    today_udhaar: float = 0.0
     pending_udhaar: float
+    high_risk_customers: int = 0
     critical_alerts: int
     low_stock_count: int
+    dead_stock_count: int = 0
     expiring_soon_count: int
     weekly_sales_chart: List[Dict[str, Any]]
     top_selling_products: List[Dict[str, Any]]
+    payment_split: List[Dict[str, Any]] = []
     recent_transactions: List[Dict[str, Any]]

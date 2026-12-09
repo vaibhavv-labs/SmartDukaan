@@ -3,9 +3,9 @@ KiranaMind AI — Multi-Modal AI Endpoints
 Voice Billing, Wholesaler Bill Scanner, Khata Handwritten OCR, and Conversational Copilot.
 """
 
-from typing import List, Dict, Any, Optional
-from datetime import datetime, date
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status
+import json
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import Product, Customer, KhataTransaction, BillScanRecord
@@ -13,6 +13,9 @@ from app.schemas import (
     VoiceParseRequest,
     VoiceParseResponse,
     BillScanResponse,
+    ApplyBillRequest,
+    KhataScanResponse,
+    ApplyKhataRequest,
     AIChatRequest,
     AIChatResponse,
 )
@@ -22,6 +25,7 @@ from app.services.ai_service import (
     parse_khata_sheet,
     answer_store_query,
 )
+from app.services.intelligence import recalculate_customer_risk, utcnow_naive
 
 router = APIRouter(prefix="/api/v1/ai", tags=["AI Multi-Modal"])
 
@@ -34,8 +38,7 @@ def voice_billing_parse(payload: VoiceParseRequest, db: Session = Depends(get_db
     if not payload.audio_text or not payload.audio_text.strip():
         raise HTTPException(status_code=400, detail="Voice transcript cannot be empty")
 
-    result = parse_voice_to_bill(payload.audio_text, db)
-    return result
+    return parse_voice_to_bill(payload.audio_text, db)
 
 
 @router.post("/scan-bill", response_model=BillScanResponse)
@@ -46,18 +49,18 @@ async def scan_wholesaler_bill(
     """
     Uploads or parses a wholesaler printed invoice via VLM OCR.
     """
-    file_name = file.filename if file else "sample_wholesaler_bill.jpg"
+    file_name = file.filename if file and file.filename else "sample_wholesaler_bill.jpg"
     parsed_data = parse_wholesaler_bill(file_name, db)
 
-    # Save scan record in DB
     scan_rec = BillScanRecord(
         scan_type="wholesaler_bill",
         file_name=file_name,
         supplier_name=parsed_data["supplier_name"],
         bill_number=parsed_data["bill_number"],
         total_amount=parsed_data["total_amount"],
+        parsed_data_json=json.dumps(parsed_data),
         status="completed",
-        created_at=datetime.utcnow(),
+        created_at=utcnow_naive(),
     )
     db.add(scan_rec)
     db.commit()
@@ -66,39 +69,42 @@ async def scan_wholesaler_bill(
 
 
 @router.post("/scan-bill/apply")
-def apply_bill_to_inventory(payload: Dict[str, Any], db: Session = Depends(get_db)):
+def apply_bill_to_inventory(payload: ApplyBillRequest, db: Session = Depends(get_db)):
     """
     Applies the scanned bill items directly into the store's inventory:
     increments stock and updates cost prices.
     """
-    items = payload.get("items", [])
+    now = utcnow_naive()
     updated_count = 0
     created_count = 0
 
-    for item in items:
-        name = item.get("product_name")
-        qty = float(item.get("quantity", 0))
-        cost_price = float(item.get("cost_price", 0))
-        mrp = float(item.get("mrp", cost_price * 1.2))
-        category = item.get("category", "General Grocery")
+    for item in payload.items:
+        name = item.product_name.strip()
+        qty = float(item.quantity)
+        cost_price = float(item.cost_price)
+        mrp = float(item.mrp) if item.mrp is not None else round(cost_price * 1.2, 2)
+        category = (item.category or "Grocery").strip() or "Grocery"
+        unit = (item.unit or "pkt").strip() or "pkt"
 
-        # Check existing product
         product = db.query(Product).filter(Product.name.ilike(name)).first()
         if product:
-            product.stock += qty
+            product.stock = round(product.stock + qty, 2)
             product.cost_price = cost_price
-            product.sell_price = mrp
-            product.updated_at = datetime.utcnow()
+            if mrp > 0:
+                product.sell_price = mrp
+            product.updated_at = now
             updated_count += 1
         else:
             new_p = Product(
                 name=name,
                 category=category,
                 stock=qty,
+                unit=unit,
                 cost_price=cost_price,
                 sell_price=mrp,
                 min_stock=5.0,
-                created_at=datetime.utcnow(),
+                created_at=now,
+                updated_at=now,
             )
             db.add(new_p)
             created_count += 1
@@ -112,7 +118,7 @@ def apply_bill_to_inventory(payload: Dict[str, Any], db: Session = Depends(get_d
     }
 
 
-@router.post("/scan-khata")
+@router.post("/scan-khata", response_model=KhataScanResponse)
 async def scan_handwritten_khata(
     file: Optional[UploadFile] = File(None),
     db: Session = Depends(get_db),
@@ -120,8 +126,80 @@ async def scan_handwritten_khata(
     """
     Parses messy handwritten Khata page photo into structured ledger entries.
     """
-    file_name = file.filename if file else "handwritten_khata.jpg"
-    return parse_khata_sheet(file_name, db)
+    file_name = file.filename if file and file.filename else "handwritten_khata.jpg"
+    parsed_data = parse_khata_sheet(file_name, db)
+
+    scan_rec = BillScanRecord(
+        scan_type="khata_sheet",
+        file_name=file_name,
+        total_amount=parsed_data["total_given"],
+        parsed_data_json=json.dumps(parsed_data),
+        status="completed",
+        created_at=utcnow_naive(),
+    )
+    db.add(scan_rec)
+    db.commit()
+
+    return parsed_data
+
+
+@router.post("/scan-khata/apply")
+def apply_khata_entries(payload: ApplyKhataRequest, db: Session = Depends(get_db)):
+    """
+    Applies confirmed handwritten Khata entries into Customer ledgers.
+    """
+    now = utcnow_naive()
+    applied_count = 0
+    created_customers = 0
+
+    for entry in payload.entries:
+        tx_type = (entry.type or "GIVEN").strip().upper()
+        if tx_type not in {"GIVEN", "RECEIVED"}:
+            raise HTTPException(status_code=400, detail=f"Invalid entry type '{entry.type}'")
+
+        name = entry.customer_name.strip()
+        customer = db.query(Customer).filter(Customer.name.ilike(name)).first()
+        if not customer:
+            customer = db.query(Customer).filter(Customer.name.ilike(f"{name}%")).first()
+        if not customer:
+            customer = Customer(
+                name=name,
+                phone="Not provided",
+                pending_amount=0.0,
+                credit_limit=5000.0,
+                created_at=now,
+            )
+            db.add(customer)
+            db.flush()
+            created_customers += 1
+
+        if tx_type == "GIVEN":
+            customer.pending_amount = round((customer.pending_amount or 0.0) + entry.amount, 2)
+        else:
+            customer.pending_amount = max(0.0, round((customer.pending_amount or 0.0) - entry.amount, 2))
+            customer.last_payment_date = now
+
+        recalculate_customer_risk(customer, now=now)
+
+        tx = KhataTransaction(
+            customer_id=customer.id,
+            type=tx_type,
+            amount=entry.amount,
+            balance_after=customer.pending_amount,
+            note=entry.note or "Scanned from Khata Sheet",
+            payment_mode="Udhaar" if tx_type == "GIVEN" else "Cash",
+            date=now,
+        )
+        db.add(tx)
+        applied_count += 1
+
+    db.commit()
+    return {
+        "status": "success",
+        "message": f"Khata updated! {applied_count} entries applied ({created_customers} new customers created).",
+        "applied_count": applied_count,
+        "created_customers": created_customers,
+    }
 
 
 @router.post("/chat", response_model=AIChatResponse)
@@ -133,5 +211,4 @@ def store_copilot_chat(payload: AIChatRequest, db: Session = Depends(get_db)):
     if not payload.message or not payload.message.strip():
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
-    response = answer_store_query(payload.message, db)
-    return response
+    return answer_store_query(payload.message, db)

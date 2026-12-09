@@ -1,27 +1,26 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { motion } from 'framer-motion';
 import {
-  Receipt, Upload, Camera, Check, RotateCcw, Zap, Package, Edit2,
+  Receipt, Upload, Camera, Check, RotateCcw, Zap, Package, Edit2, AlertCircle,
 } from 'lucide-react';
 import PageWrapper from '../components/layout/PageWrapper';
 import { useApp } from '../context/AppContext';
 import { formatCurrency } from '../utils/formatters';
+import { api } from '../services/api';
 
 const DEMO_RESULT = {
-  supplier: 'Gupta Wholesalers, Sadar Bazaar',
+  supplier: 'Mahalaxmi FMCG Wholesalers Ltd.',
   billNo: 'INV-2026-4521',
   billDate: '2026-10-22',
   items: [
-    { name: 'Parle-G Biscuit', qty: 50, costPrice: 5, total: 250 },
-    { name: 'Maggi Noodles', qty: 30, costPrice: 12, total: 360 },
-    { name: 'Kurkure Masala Munch', qty: 40, costPrice: 8, total: 320 },
-    { name: 'Amul Butter (100g)', qty: 20, costPrice: 52, total: 1040 },
-    { name: 'Red Label Tea (250g)', qty: 10, costPrice: 105, total: 1050 },
+    { name: 'Parle-G Biscuit', qty: 50, costPrice: 5, total: 250, category: 'Biscuits', unit: 'pkt' },
+    { name: 'Maggi Noodles', qty: 30, costPrice: 12, total: 360, category: 'Instant Food', unit: 'pkt' },
+    { name: 'Kurkure Masala Munch', qty: 40, costPrice: 8, total: 320, category: 'Snacks', unit: 'pkt' },
+    { name: 'Amul Butter (100g)', qty: 20, costPrice: 52, total: 1040, category: 'Dairy', unit: 'pkt' },
+    { name: 'Red Label Tea (250g)', qty: 10, costPrice: 105, total: 1050, category: 'Beverages', unit: 'pkt' },
   ],
   totalAmount: 3020,
 };
-
-import { api } from '../services/api';
 
 export default function BillScan() {
   const { state, dispatch } = useApp();
@@ -29,14 +28,23 @@ export default function BillScan() {
 
   const [step, setStep] = useState('upload');
   const [result, setResult] = useState(null);
+  const [selectedFileName, setSelectedFileName] = useState('');
+  const [editingIdx, setEditingIdx] = useState(null);
   const [saved, setSaved] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
 
-  const handleUpload = async () => {
+  const fileInputRef = useRef(null);
+
+  const runScan = async (file = null) => {
     setStep('processing');
+    setStatusMsg(null);
+    setSaved(false);
+    setEditingIdx(null);
+    setSelectedFileName(file ? file.name : 'Sample Wholesaler Bill');
+
     try {
-      const data = await api.scanWholesalerBill();
+      const data = await api.scanWholesalerBill(file);
       setResult({
         supplier: data.supplier_name,
         billNo: data.bill_number,
@@ -45,47 +53,85 @@ export default function BillScan() {
           name: it.product_name,
           qty: it.quantity,
           costPrice: it.cost_price,
+          mrp: it.mrp,
           total: it.total,
           category: it.category,
+          unit: it.unit || 'pkt',
         })),
         totalAmount: data.total_amount,
       });
       setStep('result');
     } catch {
-      // Fallback
       setTimeout(() => {
         setResult(DEMO_RESULT);
         setStep('result');
-      }, 1500);
+        setStatusMsg({
+          type: 'error',
+          text: language === 'hi'
+            ? 'बैकएंड से संपर्क नहीं हुआ। डेमो बिल दिखाया जा रहा है।'
+            : 'Backend unreachable. Showing offline sample bill.',
+        });
+      }, 800);
     }
   };
 
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      runScan(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleItemChange = (idx, field, val) => {
+    const numVal = Math.max(0, Number(val) || 0);
+    setResult((prev) => {
+      if (!prev) return prev;
+      const items = prev.items.map((it, i) => {
+        if (i !== idx) return it;
+        const updated = { ...it, [field]: numVal };
+        updated.total = Number((updated.qty * updated.costPrice).toFixed(2));
+        return updated;
+      });
+      const totalAmount = Number(items.reduce((sum, it) => sum + it.total, 0).toFixed(2));
+      return { ...prev, items, totalAmount };
+    });
+  };
+
   const handleApplyToInventory = async () => {
-    if (!result) return;
+    if (!result || result.items.length === 0) return;
     setIsUpdating(true);
+    setStatusMsg(null);
     try {
-      await api.applyScannedBill(result.items.map((it) => ({
-        product_name: it.name,
-        quantity: it.qty,
-        cost_price: it.costPrice,
-        mrp: it.costPrice * 1.25,
-        category: it.category || 'Grocery',
-      })));
+      const res = await api.applyScannedBill(
+        result.items.map((it) => ({
+          product_name: it.name,
+          quantity: it.qty,
+          cost_price: it.costPrice,
+          mrp: it.mrp || Number((it.costPrice * 1.25).toFixed(2)),
+          category: it.category || 'Grocery',
+          unit: it.unit || 'pkt',
+        })),
+      );
       setSaved(true);
-      setStatusMsg('Stock & cost prices updated in database successfully!');
-      if (dispatch) {
-        dispatch({
-          type: 'ADD_NOTIFICATION',
-          payload: {
-            title: `Wholesaler Bill Applied (${result.billNo})`,
-            time: 'Just now',
-            type: 'inventory',
-          },
-        });
-      }
+      setEditingIdx(null);
+      setStatusMsg({
+        type: 'success',
+        text: res?.message || 'Stock & cost prices updated in database successfully!',
+      });
+      dispatch({
+        type: 'ADD_NOTIFICATION',
+        payload: {
+          title: `Wholesaler Bill Applied (${result.billNo})`,
+          time: 'Just now',
+          type: 'inventory',
+        },
+      });
     } catch (err) {
-      setSaved(true);
-      setStatusMsg('Inventory updated locally!');
+      setStatusMsg({
+        type: 'error',
+        text: `Failed to update inventory: ${err.message}`,
+      });
     } finally {
       setIsUpdating(false);
     }
@@ -94,6 +140,8 @@ export default function BillScan() {
   const handleReset = () => {
     setStep('upload');
     setResult(null);
+    setSelectedFileName('');
+    setEditingIdx(null);
     setSaved(false);
     setStatusMsg(null);
   };
@@ -107,32 +155,51 @@ export default function BillScan() {
           {language === 'hi' ? '📄 सप्लायर बिल स्कैन करो' : '📄 Scan Supplier Bill'}
         </h2>
         <p className="text-sm text-white/80">
-          {language === 'hi' ? 'बिल की फोटो खींचो — स्टॉक और कीमत ऑटो अपडेट' : 'Photo your wholesale bill — stock & cost prices auto-update'}
+          {language === 'hi' ? 'बिल की फोटो खींचो। स्टॉक और कीमत ऑटो अपडेट' : 'Photo your wholesale bill. Stock and cost prices auto-update'}
         </p>
       </motion.div>
 
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleFileChange}
+      />
+
       {/* Upload */}
       {step === 'upload' && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-          className="glass-card p-8 text-center cursor-pointer hover:shadow-lg transition-shadow"
-          onClick={handleUpload}>
-          <div className="w-20 h-20 mx-auto rounded-2xl bg-blue-50 dark:bg-blue-900/30 flex items-center justify-center mb-4">
-            <Receipt className="w-10 h-10 text-blue-600" />
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
+          <div
+            className="glass-card p-8 text-center cursor-pointer hover:shadow-lg transition-shadow"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <div className="w-20 h-20 mx-auto rounded-2xl bg-blue-50 dark:bg-blue-900/30 flex items-center justify-center mb-4">
+              <Receipt className="w-10 h-10 text-blue-600" />
+            </div>
+            <p className="font-semibold text-gray-800 dark:text-white mb-1">
+              {language === 'hi' ? 'सप्लायर बिल अपलोड करो' : 'Upload Supplier Bill'}
+            </p>
+            <p className="text-sm text-gray-500 mb-4">
+              {language === 'hi' ? 'प्रिंटेड या हाथ से लिखा बिल चुनें' : 'Choose a printed or handwritten wholesale bill image'}
+            </p>
+            <div className="flex justify-center gap-3">
+              <span className="px-3 py-1.5 rounded-lg bg-blue-100 dark:bg-blue-900/20 text-blue-700 text-xs font-medium flex items-center gap-1">
+                <Camera className="w-3 h-3" /> Camera
+              </span>
+              <span className="px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 text-xs font-medium flex items-center gap-1">
+                <Upload className="w-3 h-3" /> Gallery
+              </span>
+            </div>
           </div>
-          <p className="font-semibold text-gray-800 dark:text-white mb-1">
-            {language === 'hi' ? 'सप्लायर बिल अपलोड करो' : 'Upload Supplier Bill'}
-          </p>
-          <p className="text-sm text-gray-500 mb-4">
-            {language === 'hi' ? 'प्रिंटेड या हाथ से लिखा बिल' : 'Printed or handwritten wholesale bill'}
-          </p>
-          <div className="flex justify-center gap-3">
-            <span className="px-3 py-1.5 rounded-lg bg-blue-100 dark:bg-blue-900/20 text-blue-700 text-xs font-medium flex items-center gap-1">
-              <Camera className="w-3 h-3" /> Camera
-            </span>
-            <span className="px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-600 text-xs font-medium flex items-center gap-1">
-              <Upload className="w-3 h-3" /> Gallery
-            </span>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => runScan(null)}
+            className="w-full py-2.5 rounded-xl border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 text-xs font-semibold hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors cursor-pointer"
+          >
+          {language === 'hi' ? 'सैंपल होलसेलर बिल टेस्ट करें' : 'Try Sample Wholesaler Bill Demo'}
+          </button>
         </motion.div>
       )}
 
@@ -142,12 +209,27 @@ export default function BillScan() {
           className="glass-card p-12 text-center">
           <div className="w-16 h-16 mx-auto border-4 border-blue-200 border-t-blue-500 rounded-full animate-spin mb-4" />
           <p className="font-semibold text-gray-800 dark:text-white">
-            {language === 'hi' ? '🤖 AI बिल पढ़ रहा है...' : '🤖 AI Reading Bill...'}
+            {language === 'hi' ? 'AI बिल पढ़ रहा है...' : 'AI Reading Bill...'}
           </p>
           <p className="text-sm text-gray-500 mt-1">
+            {selectedFileName ? `${selectedFileName} · ` : ''}
             {language === 'hi' ? 'आइटम, मात्रा, कीमत पहचान रहा है' : 'Extracting items, quantities, prices'}
           </p>
         </motion.div>
+      )}
+
+      {/* Status notification */}
+      {statusMsg && (
+        <div
+          className={`p-4 rounded-xl flex items-center gap-3 text-sm ${
+            statusMsg.type === 'success'
+              ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+              : 'bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400'
+          }`}
+        >
+          {statusMsg.type === 'success' ? <Check className="w-5 h-5 shrink-0" /> : <AlertCircle className="w-5 h-5 shrink-0" />}
+          <span>{statusMsg.text}</span>
+        </div>
       )}
 
       {/* Result */}
@@ -160,6 +242,9 @@ export default function BillScan() {
               <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
                 {language === 'hi' ? 'बिल की जानकारी' : 'Bill Information'}
               </span>
+              {selectedFileName && (
+                <span className="ml-auto text-[11px] text-gray-400 truncate max-w-[180px]">{selectedFileName}</span>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div>
@@ -179,49 +264,87 @@ export default function BillScan() {
               <div className="flex items-center gap-2">
                 <Package className="w-4 h-4 text-blue-500" />
                 <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                  {language === 'hi' ? 'आइटम — स्टॉक में जुड़ेंगे' : 'Items — Will Update Inventory'}
+                  {language === 'hi' ? 'आइटम · स्टॉक में जुड़ेंगे' : 'Items · Will Update Inventory'}
                 </span>
                 <span className="badge badge-info ml-auto">{result.items.length} items</span>
               </div>
             </div>
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-[11px] text-gray-500 uppercase border-b border-gray-100 dark:border-gray-800">
-                  <th className="text-left px-4 py-2">{language === 'hi' ? 'आइटम' : 'Item'}</th>
-                  <th className="text-center px-4 py-2">{language === 'hi' ? 'मात्रा' : 'Qty'}</th>
-                  <th className="text-right px-4 py-2">{language === 'hi' ? 'लागत' : 'Cost/Unit'}</th>
-                  <th className="text-right px-4 py-2">{language === 'hi' ? 'कुल' : 'Total'}</th>
-                  <th className="px-2"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {result.items.map((item, i) => (
-                  <motion.tr key={i} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: i * 0.08 }}
-                    className="border-b border-gray-50 dark:border-gray-800/50">
-                    <td className="px-4 py-2.5 font-medium text-gray-800 dark:text-gray-200">{item.name}</td>
-                    <td className="px-4 py-2.5 text-center text-gray-600">{item.qty}</td>
-                    <td className="px-4 py-2.5 text-right text-gray-600">{formatCurrency(item.costPrice)}</td>
-                    <td className="px-4 py-2.5 text-right font-semibold text-gray-800 dark:text-white">{formatCurrency(item.total)}</td>
-                    <td className="px-2"><button className="p-1 rounded hover:bg-gray-100 text-gray-400"><Edit2 className="w-3 h-3" /></button></td>
-                  </motion.tr>
-                ))}
-                <tr className="bg-blue-50/50 dark:bg-blue-900/10">
-                  <td colSpan={3} className="px-4 py-2.5 text-right font-semibold text-gray-600">{language === 'hi' ? 'कुल राशि' : 'Total'}</td>
-                  <td className="px-4 py-2.5 text-right text-lg font-bold text-blue-600">{formatCurrency(result.totalAmount)}</td>
-                  <td></td>
-                </tr>
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-[11px] text-gray-500 uppercase border-b border-gray-100 dark:border-gray-800">
+                    <th className="text-left px-4 py-2">{language === 'hi' ? 'आइटम' : 'Item'}</th>
+                    <th className="text-center px-4 py-2">{language === 'hi' ? 'मात्रा' : 'Qty'}</th>
+                    <th className="text-right px-4 py-2">{language === 'hi' ? 'लागत' : 'Cost/Unit'}</th>
+                    <th className="text-right px-4 py-2">{language === 'hi' ? 'कुल' : 'Total'}</th>
+                    <th className="px-2"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.items.map((item, i) => (
+                    <motion.tr key={i} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: i * 0.06 }}
+                      className="border-b border-gray-50 dark:border-gray-800/50">
+                      <td className="px-4 py-2.5 font-medium text-gray-800 dark:text-gray-200">{item.name}</td>
+                      <td className="px-4 py-2.5 text-center text-gray-600 dark:text-gray-300">
+                        {editingIdx === i ? (
+                          <input
+                            type="number"
+                            min="1"
+                            value={item.qty}
+                            onChange={(e) => handleItemChange(i, 'qty', e.target.value)}
+                            className="w-16 text-center rounded-lg border border-blue-300 px-1.5 py-0.5 text-sm bg-white dark:bg-gray-800"
+                          />
+                        ) : (
+                          item.qty
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-gray-600 dark:text-gray-300">
+                        {editingIdx === i ? (
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.5"
+                            value={item.costPrice}
+                            onChange={(e) => handleItemChange(i, 'costPrice', e.target.value)}
+                            className="w-20 text-right rounded-lg border border-blue-300 px-1.5 py-0.5 text-sm bg-white dark:bg-gray-800"
+                          />
+                        ) : (
+                          formatCurrency(item.costPrice)
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-semibold text-gray-800 dark:text-white">{formatCurrency(item.total)}</td>
+                      <td className="px-2">
+                        {!saved && (
+                          <button
+                            type="button"
+                            onClick={() => setEditingIdx(editingIdx === i ? null : i)}
+                            className={`p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer ${editingIdx === i ? 'text-blue-600' : 'text-gray-400'}`}
+                            aria-label="Edit bill item"
+                          >
+                            {editingIdx === i ? <Check className="w-3.5 h-3.5" /> : <Edit2 className="w-3 h-3" />}
+                          </button>
+                        )}
+                      </td>
+                    </motion.tr>
+                  ))}
+                  <tr className="bg-blue-50/50 dark:bg-blue-900/10">
+                    <td colSpan={3} className="px-4 py-2.5 text-right font-semibold text-gray-600 dark:text-gray-300">{language === 'hi' ? 'कुल राशि' : 'Total'}</td>
+                    <td className="px-4 py-2.5 text-right text-lg font-bold text-blue-600">{formatCurrency(result.totalAmount)}</td>
+                    <td></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div className="flex gap-3">
             <button onClick={handleReset}
-              className="flex-1 px-4 py-3 rounded-xl text-sm font-medium text-gray-600 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 flex items-center justify-center gap-2">
+              className="flex-1 px-4 py-3 rounded-xl text-sm font-medium text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 flex items-center justify-center gap-2 cursor-pointer">
               <RotateCcw className="w-4 h-4" /> {language === 'hi' ? 'फिर से' : 'Rescan'}
             </button>
             <button onClick={handleApplyToInventory}
               disabled={saved || isUpdating}
-              className={`flex-1 px-4 py-3 rounded-xl text-sm font-semibold text-white flex items-center justify-center gap-2 cursor-pointer transition-all ${saved ? 'bg-green-500' : 'bg-blue-600 hover:bg-blue-700 hover:shadow-lg'}`}>
+              className={`flex-1 px-4 py-3 rounded-xl text-sm font-semibold text-white flex items-center justify-center gap-2 cursor-pointer transition-all disabled:opacity-60 ${saved ? 'bg-green-500' : 'bg-blue-600 hover:bg-blue-700 hover:shadow-lg'}`}>
               {saved ? <><Check className="w-4 h-4" /> Stock Updated!</> : isUpdating ? <><div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Updating...</> : <><Package className="w-4 h-4" /> {language === 'hi' ? 'स्टॉक अपडेट करो' : 'Update Inventory'}</>}
             </button>
           </div>

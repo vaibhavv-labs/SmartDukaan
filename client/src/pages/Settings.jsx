@@ -1,32 +1,86 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
-  Settings, Store, User, Phone, Moon, Sun, Globe, Bell, Save, Check,
+  Settings, Store, User, Phone, MapPin, CreditCard, Moon, Sun, Globe, Bell, Save, Check, AlertCircle,
 } from 'lucide-react';
 import PageWrapper from '../components/layout/PageWrapper';
 import { useApp } from '../context/AppContext';
+import { api } from '../services/api';
 
 export default function SettingsPage() {
   const { state, dispatch } = useApp();
-  const { language, darkMode, shopName, ownerName, ownerPhone } = state;
+  const {
+    language, darkMode, shopName, ownerName, ownerPhone, address, upiId,
+    deadStockDays, expiryWarningDays, lowStockThreshold,
+  } = state;
+
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState(null);
+  const [draftEdits, setDraftEdits] = useState(null);
 
-  const [form, setForm] = useState({
-    shopName, ownerName, ownerPhone,
-    deadStockDays: 30,
-    expiryWarningDays: 7,
-    lowStockThreshold: 50,
-  });
+  const baseForm = {
+    shopName,
+    ownerName,
+    ownerPhone,
+    address: address || '',
+    upiId: upiId || '',
+    deadStockDays: deadStockDays ?? 20,
+    expiryWarningDays: expiryWarningDays ?? 15,
+    lowStockThreshold: lowStockThreshold ?? 50,
+  };
 
-  const handleSave = () => {
-    dispatch({ type: 'UPDATE_SETTINGS', payload: { shopName: form.shopName, ownerName: form.ownerName, ownerPhone: form.ownerPhone } });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+  const form = draftEdits ? { ...baseForm, ...draftEdits } : baseForm;
+
+  const setForm = (updater) => {
+    setDraftEdits((prev) => {
+      const current = prev ? { ...baseForm, ...prev } : baseForm;
+      return typeof updater === 'function' ? updater(current) : updater;
+    });
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setErrorMsg(null);
+    const payload = {
+      shopName: form.shopName,
+      ownerName: form.ownerName,
+      ownerPhone: form.ownerPhone,
+      address: form.address,
+      upiId: form.upiId,
+      deadStockDays: form.deadStockDays,
+      expiryWarningDays: form.expiryWarningDays,
+      lowStockThreshold: form.lowStockThreshold,
+    };
+
+    try {
+      await api.updateProfile({
+        store_name: form.shopName,
+        full_name: form.ownerName,
+        phone: form.ownerPhone,
+        address: form.address,
+        upi_id: form.upiId,
+      });
+    } catch (err) {
+      setErrorMsg(`Saved locally (backend sync notice: ${err.message})`);
+    } finally {
+      dispatch({ type: 'UPDATE_SETTINGS', payload });
+      setSaving(false);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2500);
+    }
   };
 
   return (
     <PageWrapper title="Settings" titleHi="सेटिंग्स">
       <div className="max-w-2xl mx-auto space-y-6">
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
         {/* Shop Info */}
         <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="glass-card p-5">
           <div className="flex items-center gap-2 mb-4">
@@ -40,6 +94,8 @@ export default function SettingsPage() {
               { key: 'shopName', label: language === 'hi' ? 'दुकान का नाम' : 'Shop Name', icon: Store },
               { key: 'ownerName', label: language === 'hi' ? 'मालिक का नाम' : 'Owner Name', icon: User },
               { key: 'ownerPhone', label: language === 'hi' ? 'फोन नंबर' : 'Phone Number', icon: Phone },
+              { key: 'upiId', label: language === 'hi' ? 'UPI आईडी (रिमाइंडर के लिए)' : 'UPI ID (for WhatsApp reminders)', icon: CreditCard },
+              { key: 'address', label: language === 'hi' ? 'दुकान का पता' : 'Shop Address', icon: MapPin },
             ].map((field) => (
               <div key={field.key}>
                 <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">{field.label}</label>
@@ -103,7 +159,7 @@ export default function SettingsPage() {
                 </div>
               </div>
               <button onClick={() => dispatch({ type: 'TOGGLE_DARK_MODE' })}
-                className={`w-12 h-7 rounded-full flex items-center px-1 transition-colors ${darkMode ? 'bg-primary-500' : 'bg-gray-300'}`}>
+                className={`w-12 h-7 rounded-full flex items-center px-1 transition-colors cursor-pointer ${darkMode ? 'bg-primary-500' : 'bg-gray-300'}`}>
                 <div className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${darkMode ? 'translate-x-5' : 'translate-x-0'}`} />
               </button>
             </div>
@@ -121,11 +177,11 @@ export default function SettingsPage() {
               </div>
               <div className="flex bg-gray-200 dark:bg-gray-700 rounded-lg p-0.5">
                 <button onClick={() => dispatch({ type: 'SET_LANGUAGE', payload: 'en' })}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${language === 'en' ? 'bg-white dark:bg-gray-600 text-gray-800 dark:text-white shadow-sm' : 'text-gray-500'}`}>
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${language === 'en' ? 'bg-white dark:bg-gray-600 text-gray-800 dark:text-white shadow-sm' : 'text-gray-500'}`}>
                   EN
                 </button>
                 <button onClick={() => dispatch({ type: 'SET_LANGUAGE', payload: 'hi' })}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all ${language === 'hi' ? 'bg-white dark:bg-gray-600 text-gray-800 dark:text-white shadow-sm' : 'text-gray-500'}`}>
+                  className={`px-3 py-1 rounded-md text-xs font-medium transition-all cursor-pointer ${language === 'hi' ? 'bg-white dark:bg-gray-600 text-gray-800 dark:text-white shadow-sm' : 'text-gray-500'}`}>
                   हिंदी
                 </button>
               </div>
@@ -134,9 +190,15 @@ export default function SettingsPage() {
         </motion.div>
 
         {/* Save Button */}
-        <button onClick={handleSave}
-          className={`w-full px-4 py-3 rounded-xl text-sm font-semibold text-white flex items-center justify-center gap-2 transition-all ${saved ? 'bg-green-500' : 'gradient-primary hover:shadow-lg'}`}>
-          {saved ? <><Check className="w-4 h-4" /> {language === 'hi' ? 'सेव हो गया!' : 'Saved!'}</> : <><Save className="w-4 h-4" /> {language === 'hi' ? 'सेटिंग्स सेव करो' : 'Save Settings'}</>}
+        <button onClick={handleSave} disabled={saving}
+          className={`w-full px-4 py-3 rounded-xl text-sm font-semibold text-white flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60 ${saved ? 'bg-green-500' : 'gradient-primary hover:shadow-lg'}`}>
+          {saved ? (
+            <><Check className="w-4 h-4" /> {language === 'hi' ? 'सेव हो गया!' : 'Saved!'}</>
+          ) : saving ? (
+            'Saving...'
+          ) : (
+            <><Save className="w-4 h-4" /> {language === 'hi' ? 'सेटिंग्स सेव करो' : 'Save Settings'}</>
+          )}
         </button>
       </div>
     </PageWrapper>

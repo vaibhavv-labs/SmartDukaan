@@ -10,16 +10,29 @@ from sqlalchemy import or_
 from app.database import get_db
 from app.models import Product
 from app.schemas import ProductCreate, ProductUpdate, ProductResponse
+from app.services.intelligence import utcnow_naive
 
 router = APIRouter(prefix="/api/v1/inventory", tags=["Inventory"])
+
+SORT_COLUMN_MAP = {
+    "name": Product.name,
+    "category": Product.category,
+    "stock": Product.stock,
+    "sell_price": Product.sell_price,
+    "price": Product.sell_price,
+    "cost_price": Product.cost_price,
+    "expiry_date": Product.expiry_date,
+    "expiry": Product.expiry_date,
+    "created_at": Product.created_at,
+}
 
 
 @router.get("/", response_model=List[ProductResponse])
 def get_products(
-    search: Optional[str] = Query(None, description="Search by name or category"),
+    search: Optional[str] = Query(None, description="Search by name, category, or barcode"),
     category: Optional[str] = Query(None, description="Filter by category"),
     stock_status: Optional[str] = Query(None, description="all, low, out, expiring"),
-    sort_by: Optional[str] = Query("name", description="name, stock, sell_price, expiry_date"),
+    sort_by: Optional[str] = Query("name", description="name, stock, sell_price, price, expiry_date, expiry"),
     sort_dir: Optional[str] = Query("asc", description="asc, desc"),
     skip: int = 0,
     limit: int = 100,
@@ -28,7 +41,7 @@ def get_products(
     query = db.query(Product)
 
     if search:
-        search_fmt = f"%{search}%"
+        search_fmt = f"%{search.strip()}%"
         query = query.filter(
             or_(
                 Product.name.ilike(search_fmt),
@@ -46,11 +59,15 @@ def get_products(
         query = query.filter(Product.stock <= 0)
     elif stock_status == "expiring":
         threshold = date.today() + timedelta(days=15)
-        query = query.filter(Product.expiry_date != None, Product.expiry_date <= threshold)
+        query = query.filter(
+            Product.stock > 0,
+            Product.expiry_date != None,
+            Product.expiry_date <= threshold,
+        )
 
-    # Sort
-    sort_col = getattr(Product, sort_by, Product.name)
-    if sort_dir == "desc":
+    sort_key = (sort_by or "name").lower()
+    sort_col = SORT_COLUMN_MAP.get(sort_key, Product.name)
+    if sort_dir and sort_dir.lower() == "desc":
         query = query.order_by(sort_col.desc())
     else:
         query = query.order_by(sort_col.asc())
@@ -63,11 +80,13 @@ def get_inventory_stats(db: Session = Depends(get_db)):
     products = db.query(Product).all()
     total_products = len(products)
     total_value = sum(p.stock * p.cost_price for p in products)
-    low_stock = sum(1 for p in products if p.stock > 0 and p.stock <= p.min_stock)
+    low_stock = sum(1 for p in products if 0 < p.stock <= p.min_stock)
     out_of_stock = sum(1 for p in products if p.stock <= 0)
     today = date.today()
     expiring = sum(
-        1 for p in products if p.expiry_date and 0 <= (p.expiry_date - today).days <= 15
+        1
+        for p in products
+        if p.stock > 0 and p.expiry_date and (p.expiry_date - today).days <= 15
     )
 
     return {
@@ -89,7 +108,12 @@ def get_product(product_id: int, db: Session = Depends(get_db)):
 
 @router.post("/", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
 def create_product(product_in: ProductCreate, db: Session = Depends(get_db)):
-    product = Product(**product_in.dict())
+    now = utcnow_naive()
+    product = Product(
+        **product_in.model_dump(),
+        created_at=now,
+        updated_at=now,
+    )
     db.add(product)
     db.commit()
     db.refresh(product)
@@ -106,8 +130,9 @@ def update_product(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    for field, val in product_in.dict(exclude_unset=True).items():
+    for field, val in product_in.model_dump(exclude_unset=True).items():
         setattr(product, field, val)
+    product.updated_at = utcnow_naive()
 
     db.commit()
     db.refresh(product)

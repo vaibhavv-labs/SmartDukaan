@@ -70,7 +70,7 @@ def update_profile(
     if not current_user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    for field, value in updates.dict(exclude_unset=True).items():
+    for field, value in updates.model_dump(exclude_unset=True).items():
         setattr(current_user, field, value)
 
     db.commit()

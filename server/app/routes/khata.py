@@ -4,11 +4,11 @@ Includes Ledger transactions, dynamic risk updates, and AI WhatsApp reminder gen
 """
 
 from typing import List, Optional
-from datetime import datetime
+import urllib.parse
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models import Customer, KhataTransaction
+from app.models import Customer, KhataTransaction, User
 from app.schemas import (
     CustomerCreate,
     CustomerUpdate,
@@ -16,6 +16,7 @@ from app.schemas import (
     KhataTransactionCreate,
     KhataTransactionResponse,
 )
+from app.services.intelligence import recalculate_customer_risk, utcnow_naive
 
 router = APIRouter(prefix="/api/v1/khata", tags=["Khata Book"])
 
@@ -24,15 +25,19 @@ router = APIRouter(prefix="/api/v1/khata", tags=["Khata Book"])
 def get_khata_summary(db: Session = Depends(get_db)):
     customers = db.query(Customer).all()
     total_pending = sum(c.pending_amount for c in customers)
-    high_risk_count = sum(1 for c in customers if c.risk_score >= 70)
-    moderate_risk = sum(1 for c in customers if 40 <= c.risk_score < 70)
+    high_risk_count = sum(1 for c in customers if c.trust_tier == "High Risk" or c.risk_score >= 75)
+    moderate_risk = sum(
+        1
+        for c in customers
+        if c.trust_tier == "Moderate" or (50 <= c.risk_score < 75 and c.trust_tier != "High Risk")
+    )
 
     return {
         "total_customers": len(customers),
         "total_pending_udhaar": round(total_pending, 2),
         "high_risk_count": high_risk_count,
         "moderate_risk_count": moderate_risk,
-        "safe_count": len(customers) - high_risk_count - moderate_risk,
+        "safe_count": max(0, len(customers) - high_risk_count - moderate_risk),
     }
 
 
@@ -46,7 +51,7 @@ def get_customers(
 ):
     query = db.query(Customer)
     if search:
-        search_fmt = f"%{search}%"
+        search_fmt = f"%{search.strip()}%"
         query = query.filter((Customer.name.ilike(search_fmt)) | (Customer.phone.ilike(search_fmt)))
     if tier and tier != "All":
         query = query.filter(Customer.trust_tier == tier)
@@ -64,13 +69,16 @@ def get_customer(customer_id: int, db: Session = Depends(get_db)):
 
 @router.post("/customers", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
 def create_customer(cust_in: CustomerCreate, db: Session = Depends(get_db)):
+    now = utcnow_naive()
     customer = Customer(
-        name=cust_in.name,
-        phone=cust_in.phone,
+        name=cust_in.name.strip(),
+        phone=cust_in.phone.strip(),
         address=cust_in.address,
         pending_amount=cust_in.pending_amount or 0.0,
         credit_limit=cust_in.credit_limit,
+        created_at=now,
     )
+    recalculate_customer_risk(customer, now=now)
     db.add(customer)
     db.commit()
     db.refresh(customer)
@@ -87,8 +95,9 @@ def update_customer(
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
-    for field, val in cust_in.dict(exclude_unset=True).items():
+    for field, val in cust_in.model_dump(exclude_unset=True).items():
         setattr(customer, field, val)
+    recalculate_customer_risk(customer)
 
     db.commit()
     db.refresh(customer)
@@ -105,29 +114,25 @@ def add_transaction(
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
-    now = datetime.utcnow()
-    # Update balance
-    if tx_in.type == "GIVEN":  # Udhaar Diya (Debit)
-        customer.pending_amount += tx_in.amount
-    elif tx_in.type == "RECEIVED":  # Jama Kiya (Credit)
-        customer.pending_amount = max(0.0, customer.pending_amount - tx_in.amount)
+    tx_type = (tx_in.type or "").strip().upper()
+    if tx_type not in {"GIVEN", "RECEIVED"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Transaction type must be 'GIVEN' or 'RECEIVED'.",
+        )
+
+    now = utcnow_naive()
+    if tx_type == "GIVEN":
+        customer.pending_amount = round((customer.pending_amount or 0.0) + tx_in.amount, 2)
+    else:
+        customer.pending_amount = max(0.0, round((customer.pending_amount or 0.0) - tx_in.amount, 2))
         customer.last_payment_date = now
 
-    # Recalculate risk score
-    ratio = customer.pending_amount / (customer.credit_limit or 5000.0)
-    customer.risk_score = min(100.0, round(ratio * 70.0, 1))
-    if customer.risk_score >= 75:
-        customer.trust_tier = "High Risk"
-    elif customer.risk_score >= 50:
-        customer.trust_tier = "Moderate"
-    elif customer.risk_score >= 25:
-        customer.trust_tier = "Good"
-    else:
-        customer.trust_tier = "Platinum"
+    recalculate_customer_risk(customer, now=now)
 
     tx = KhataTransaction(
         customer_id=customer.id,
-        type=tx_in.type,
+        type=tx_type,
         amount=tx_in.amount,
         balance_after=customer.pending_amount,
         note=tx_in.note,
@@ -146,33 +151,38 @@ def generate_whatsapp_reminder(customer_id: int, db: Session = Depends(get_db)):
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
-    # Tone adjusted based on risk score (Polite -> Firm)
+    owner = db.query(User).first()
+    store_name = owner.store_name if owner and owner.store_name else "Sharma General Store"
+    upi_id = owner.upi_id if owner and owner.upi_id else "rajesh.sharma@okhdfcbank"
+
     if customer.risk_score >= 75:
         tone = "firm"
         message = (
-            f"Namaste {customer.name} ji, Sharma General Store se nivedan hai ki aapka kul udhaar "
+            f"Namaste {customer.name} ji, {store_name} se nivedan hai ki aapka kul udhaar "
             f"₹{customer.pending_amount:,.2f} kaafi samay se baki hai. Kripya aaj shaam tak dukan par aakar "
-            f"ya UPI dwara bhugtan karein taaki humari sewayen jari reh sakein. Dhanyawad!"
+            f"ya UPI ({upi_id}) dwara bhugtan karein taaki humari sewayen jari reh sakein. Dhanyawad!"
         )
     elif customer.risk_score >= 45:
         tone = "medium"
         message = (
-            f"Namaste {customer.name} ji, Sharma General Store se gentle reminder: aapka baki hisab "
+            f"Namaste {customer.name} ji, {store_name} se gentle reminder: aapka baki hisab "
             f"₹{customer.pending_amount:,.2f} hai. Suvidhanusar agle 2 dino me clear kar dein. "
-            f"UPI: rajesh.sharma@okhdfcbank. Dhanyawad!"
+            f"UPI: {upi_id}. Dhanyawad!"
         )
     else:
         tone = "polite"
         message = (
-            f"Namaste {customer.name} ji! Aasha hai aap kushal hain. Sharma General Store me aapka "
+            f"Namaste {customer.name} ji! Aasha hai aap kushal hain. {store_name} me aapka "
             f"halka sa balance ₹{customer.pending_amount:,.2f} baki hai. Agli baar dukan aate waqt jama kar dein. Shubhkamnayein!"
         )
 
-    # Encode whatsapp link
-    import urllib.parse
     encoded_msg = urllib.parse.quote(message)
-    clean_phone = customer.phone.replace("+", "").replace(" ", "").replace("-", "")
-    whatsapp_url = f"https://wa.me/91{clean_phone}?text={encoded_msg}"
+    digits = "".join(ch for ch in (customer.phone or "") if ch.isdigit())
+    if len(digits) == 10:
+        wa_phone = f"91{digits}"
+    else:
+        wa_phone = digits
+    whatsapp_url = f"https://wa.me/{wa_phone}?text={encoded_msg}" if wa_phone else f"https://wa.me/?text={encoded_msg}"
 
     return {
         "customer_id": customer.id,

@@ -1,19 +1,21 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Mic, MicOff, Volume2, Check, RotateCcw, ShoppingCart,
-  User, CreditCard, Banknote, Zap, Sparkles, AlertCircle
+  User, CreditCard, Banknote, Zap, Sparkles, AlertCircle,
+  Plus, Minus, Trash2, Smartphone,
 } from 'lucide-react';
 import PageWrapper from '../components/layout/PageWrapper';
 import { useApp } from '../context/AppContext';
 import { formatCurrency } from '../utils/formatters';
 import { api } from '../services/api';
+import { languageCode } from '../utils/i18n';
 
 const SAMPLE_COMMANDS = [
-  { text: 'Rahul Sharma ko 2 Parle-G Biscuit aur ek Fortune Oil udhaar', label: 'Rahul Sharma — 2 Parle-G + 1 Oil (Udhaar)' },
-  { text: '5 packet Maggi Noodles aur 2 Vim Bar cash mein', label: 'Walk-in — 5 Maggi + 2 Vim Bar (Cash)' },
-  { text: 'Sunita Devi ko ek Aashirvaad Atta aur do packet Tata Salt udhaar', label: 'Sunita Devi — Atta + 2 Salt (Udhaar)' },
-  { text: 'Anita Gupta 2 packet Kurkure aur ek Thums Up UPI', label: 'Anita Gupta — Kurkure + Thums Up (UPI)' },
+  { text: 'Rahul Sharma ko 2 Parle-G Biscuit aur ek Fortune Oil udhaar', label: 'Rahul Sharma · 2 Parle-G + 1 Oil (Udhaar)' },
+  { text: '5 packet Maggi Noodles aur 2 Vim Bar cash mein', label: 'Walk-in · 5 Maggi + 2 Vim Bar (Cash)' },
+  { text: 'Sunita Devi ko ek Aashirvaad Atta aur do packet Tata Salt udhaar', label: 'Sunita Devi · Atta + 2 Salt (Udhaar)' },
+  { text: 'Anjali Gupta 2 packet Kurkure aur ek Thums Up UPI', label: 'Anjali Gupta · Kurkure + Thums Up (UPI)' },
 ];
 
 export default function VoiceBilling() {
@@ -29,81 +31,21 @@ export default function VoiceBilling() {
 
   const recognitionRef = useRef(null);
 
-  // Initialize SpeechRecognition if available
-  useEffect(() => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = false;
-      recognition.lang = language === 'hi' ? 'hi-IN' : 'en-IN';
-
-      recognition.onresult = (event) => {
-        const spoken = event.results[0][0].transcript;
-        setTranscript(spoken);
-        handleProcessVoice(spoken);
-      };
-
-      recognition.onerror = () => {
-        setIsListening(false);
-      };
-
-      recognition.onend = () => {
-        setIsListening(false);
-      };
-
-      recognitionRef.current = recognition;
-    }
-  }, [language]);
-
-  const handleMicClick = () => {
-    if (isListening) {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
-      setIsListening(false);
-    } else {
-      setResult(null);
-      setSaved(false);
-      setStatusMsg(null);
-
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.start();
-          setIsListening(true);
-        } catch {
-          // Fallback if mic permission denied: use sample
-          fallbackVoiceCycle();
-        }
-      } else {
-        fallbackVoiceCycle();
-      }
-    }
-  };
-
-  const fallbackVoiceCycle = () => {
-    setIsListening(true);
-    // Cycle through sample natural language queries
-    const randomSample = SAMPLE_COMMANDS[Math.floor(Math.random() * SAMPLE_COMMANDS.length)];
-    setTimeout(() => {
-      setIsListening(false);
-      setTranscript(randomSample.text);
-      handleProcessVoice(randomSample.text);
-    }, 1800);
-  };
-
-  const handleProcessVoice = async (textToParse) => {
+  const handleProcessVoice = useCallback(async (textToParse) => {
+    if (!textToParse || !textToParse.trim()) return;
     setIsProcessing(true);
+    setStatusMsg(null);
+    setSaved(false);
     try {
       const parsedData = await api.parseVoiceBilling(textToParse, language);
       setResult(parsedData);
     } catch {
-      // Local fallback parser
+      const lower = textToParse.toLowerCase();
       setResult({
         original_text: textToParse,
-        customer_name: textToParse.includes('Rahul') ? 'Rahul Sharma' : textToParse.includes('Sunita') ? 'Sunita Devi' : 'Walk-in Customer',
-        customer_id: textToParse.includes('Rahul') ? 1 : textToParse.includes('Sunita') ? 2 : null,
-        payment_mode: textToParse.toLowerCase().includes('udhaar') ? 'Udhaar' : textToParse.toLowerCase().includes('upi') ? 'UPI' : 'Cash',
+        customer_name: lower.includes('rahul') ? 'Rahul Sharma' : lower.includes('sunita') ? 'Sunita Devi' : lower.includes('anjali') ? 'Anjali Gupta' : 'Walk-in Customer',
+        customer_id: lower.includes('rahul') ? 1 : lower.includes('sunita') ? 2 : null,
+        payment_mode: lower.includes('udhaar') ? 'Udhaar' : lower.includes('upi') ? 'UPI' : 'Cash',
         items: [
           { product_id: 1, product_name: 'Parle-G Biscuit', quantity: 2, unit: 'pkt', unit_price: 10, subtotal: 20 },
           { product_id: 11, product_name: 'Fortune Oil (1L)', quantity: 1, unit: 'bottle', unit_price: 170, subtotal: 170 },
@@ -111,20 +53,155 @@ export default function VoiceBilling() {
         total_amount: 190,
         confidence_score: 0.94,
       });
+      setStatusMsg({
+        type: 'error',
+        text: language === 'hi'
+          ? 'बैकएंड से संपर्क नहीं हुआ। ऑफलाइन अनुमान दिखाया जा रहा है।'
+          : 'Backend unreachable. Showing offline fallback estimate.',
+      });
     } finally {
       setIsProcessing(false);
+    }
+  }, [language]);
+
+  // Initialize SpeechRecognition if available
+  useEffect(() => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      recognitionRef.current = null;
+      return undefined;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    recognition.lang = languageCode(language);
+
+    recognition.onresult = (event) => {
+      const spoken = event.results?.[0]?.[0]?.transcript || '';
+      setTranscript(spoken);
+      handleProcessVoice(spoken);
+    };
+
+    recognition.onerror = (event) => {
+      setIsListening(false);
+      const errType = event?.error;
+      if (errType === 'not-allowed' || errType === 'service-not-allowed') {
+        setStatusMsg({
+          type: 'error',
+          text: language === 'hi'
+            ? 'माइक की अनुमति नहीं मिली। ब्राउज़र से अनुमति दें या नीचे त्वरित उदाहरण आज़माएं।'
+            : 'Microphone permission denied. Allow mic access or tap a quick command below.',
+        });
+      } else if (errType === 'no-speech') {
+        setStatusMsg({
+          type: 'error',
+          text: language === 'hi'
+            ? 'कोई आवाज़ सुनाई नहीं दी। कृपया फिर से बोलें।'
+            : 'No speech detected. Please tap the mic and speak clearly.',
+        });
+      }
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recognition;
+    return () => {
+      try {
+        recognition.abort();
+      } catch {
+        // Ignore cleanup errors
+      }
+      recognitionRef.current = null;
+    };
+  }, [language, handleProcessVoice]);
+
+  const fallbackVoiceCycle = () => {
+    setIsListening(true);
+    const randomSample = SAMPLE_COMMANDS[Math.floor(Math.random() * SAMPLE_COMMANDS.length)];
+    setTimeout(() => {
+      setIsListening(false);
+      setTranscript(randomSample.text);
+      handleProcessVoice(randomSample.text);
+    }, 1500);
+  };
+
+  const handleMicClick = () => {
+    if (isListening) {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+      }
+      setIsListening(false);
+      return;
+    }
+
+    setResult(null);
+    setSaved(false);
+    setStatusMsg(null);
+
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.start();
+        setIsListening(true);
+      } catch {
+        fallbackVoiceCycle();
+      }
+    } else {
+      fallbackVoiceCycle();
     }
   };
 
   const handleQuickCommand = (cmdText) => {
     setResult(null);
+    setSaved(false);
+    setStatusMsg(null);
     setTranscript(cmdText);
     handleProcessVoice(cmdText);
   };
 
+  const updateItemQty = (index, delta) => {
+    setResult((prev) => {
+      if (!prev) return prev;
+      const updatedItems = prev.items
+        .map((it, idx) => {
+          if (idx !== index) return it;
+          const nextQty = Math.max(0, Number((it.quantity + delta).toFixed(2)));
+          return {
+            ...it,
+            quantity: nextQty,
+            subtotal: Number((nextQty * it.unit_price).toFixed(2)),
+          };
+        })
+        .filter((it) => it.quantity > 0);
+
+      const nextTotal = Number(
+        updatedItems.reduce((sum, it) => sum + (it.subtotal || it.quantity * it.unit_price), 0).toFixed(2),
+      );
+      return { ...prev, items: updatedItems, total_amount: nextTotal };
+    });
+  };
+
+  const removeItem = (index) => {
+    setResult((prev) => {
+      if (!prev) return prev;
+      const updatedItems = prev.items.filter((_, idx) => idx !== index);
+      const nextTotal = Number(
+        updatedItems.reduce((sum, it) => sum + (it.subtotal || it.quantity * it.unit_price), 0).toFixed(2),
+      );
+      return { ...prev, items: updatedItems, total_amount: nextTotal };
+    });
+  };
+
+  const handlePaymentModeChange = (mode) => {
+    setResult((prev) => (prev ? { ...prev, payment_mode: mode } : prev));
+  };
+
   const handleConfirmAndSave = async () => {
-    if (!result) return;
+    if (!result || !result.items || result.items.length === 0) return;
     setIsProcessing(true);
+    setStatusMsg(null);
 
     try {
       const salePayload = {
@@ -150,16 +227,14 @@ export default function VoiceBilling() {
         text: `Invoice #${created.invoice_no} created successfully! ${result.payment_mode === 'Udhaar' ? 'Customer Khata debited.' : 'Inventory deducted.'}`,
       });
 
-      if (dispatch) {
-        dispatch({
-          type: 'ADD_NOTIFICATION',
-          payload: {
-            title: `Voice Bill Saved (${created.invoice_no})`,
-            time: 'Just now',
-            type: 'sale',
-          },
-        });
-      }
+      dispatch({
+        type: 'ADD_NOTIFICATION',
+        payload: {
+          title: `Voice Bill Saved (${created.invoice_no})`,
+          time: 'Just now',
+          type: 'sale',
+        },
+      });
     } catch (err) {
       setStatusMsg({ type: 'error', text: `Failed to save: ${err.message}` });
     } finally {
@@ -198,8 +273,8 @@ export default function VoiceBilling() {
           </h2>
           <p className="text-sm text-white/80 max-w-lg mx-auto">
             {language === 'hi'
-              ? '"राहुल को एक कुरकुरे, दो पेन उधार" — हिंदी या हिंग्लिश में बस इतना बोलो'
-              : '"Rahul ko do Parle-G aur ek tel udhaar" — speak naturally in Hindi, Hinglish, or English'}
+              ? '"राहुल को एक कुरकुरे, दो पेन उधार"। हिंदी या हिंग्लिश में बस इतना बोलो'
+              : '"Rahul ko do Parle-G aur ek tel udhaar". Speak naturally in Hindi, Hinglish, or English'}
           </p>
         </div>
       </motion.div>
@@ -207,14 +282,14 @@ export default function VoiceBilling() {
       {/* Quick speech presets */}
       <div className="mb-6">
         <p className="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-2">
-          {language === 'hi' ? '⚡ त्वरित उदाहरण (टैप करें)' : '⚡ Quick Test Voice Commands (Tap to run)'}
+          {language === 'hi' ? 'त्वरित उदाहरण (टैप करें)' : 'Quick Test Voice Commands (Tap to run)'}
         </p>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
           {SAMPLE_COMMANDS.map((cmd, idx) => (
             <button
               key={idx}
               onClick={() => handleQuickCommand(cmd.text)}
-              className="text-left px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-800/60 hover:border-primary-500 transition-all text-xs font-medium text-gray-700 dark:text-gray-300 flex items-center justify-between group"
+              className="text-left px-3.5 py-2.5 rounded-xl border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-800/60 hover:border-primary-500 transition-all text-xs font-medium text-gray-700 dark:text-gray-300 flex items-center justify-between group cursor-pointer"
             >
               <span className="truncate mr-2">{cmd.label}</span>
               <Zap className="w-3.5 h-3.5 text-gray-400 group-hover:text-primary-500 shrink-0" />
@@ -248,7 +323,7 @@ export default function VoiceBilling() {
 
         <p className="mt-4 text-sm font-medium text-gray-700 dark:text-gray-300">
           {isProcessing
-            ? (language === 'hi' ? '🤖 KiranaMind AI बिल बना रहा है...' : '🤖 KiranaMind AI Parsing voice sentence...')
+            ? (language === 'hi' ? 'KiranaMind AI बिल बना रहा है...' : 'KiranaMind AI Parsing voice sentence...')
             : isListening
               ? (language === 'hi' ? '🔴 सुन रहा हूँ... बोलो और फिर टैप करो' : '🔴 Listening live... speak now, then tap to stop')
               : (language === 'hi' ? 'माइक पर टैप करके बोलो' : 'Tap the mic and speak naturally')}
@@ -317,21 +392,40 @@ export default function VoiceBilling() {
 
             {/* AI Parsed Bill */}
             <div className="glass-card p-5">
-              <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-100 dark:border-gray-800">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pb-3 border-b border-gray-100 dark:border-gray-800">
                 <div className="flex items-center gap-2">
                   <Zap className="w-5 h-5 text-amber-500" />
                   <span className="text-sm font-bold text-gray-800 dark:text-white">
                     {language === 'hi' ? 'AI द्वारा निकाला गया बिल' : 'AI Structured Bill Items'}
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className={`badge ${result.payment_mode === 'Udhaar' ? 'badge-warning' : 'badge-success'} text-xs font-semibold`}>
-                    {result.payment_mode === 'Udhaar' ? (
-                      <><CreditCard className="w-3.5 h-3.5" /> {language === 'hi' ? 'उधार' : 'Udhaar'}</>
-                    ) : (
-                      <><Banknote className="w-3.5 h-3.5" /> {result.payment_mode}</>
-                    )}
-                  </span>
+                <div className="flex items-center gap-1.5">
+                  {['Cash', 'UPI', 'Udhaar'].map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      disabled={saved}
+                      onClick={() => handlePaymentModeChange(mode)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-all ${
+                        result.payment_mode === mode
+                          ? mode === 'Udhaar'
+                            ? 'bg-amber-500 text-white'
+                            : mode === 'UPI'
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-emerald-600 text-white'
+                          : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400'
+                      }`}
+                    >
+                      {mode === 'Udhaar' ? (
+                        <CreditCard className="w-3 h-3" />
+                      ) : mode === 'UPI' ? (
+                        <Smartphone className="w-3 h-3" />
+                      ) : (
+                        <Banknote className="w-3 h-3" />
+                      )}
+                      {mode}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -358,6 +452,7 @@ export default function VoiceBilling() {
                       <th className="text-center px-4 py-2.5">{language === 'hi' ? 'मात्रा' : 'Qty'}</th>
                       <th className="text-right px-4 py-2.5">{language === 'hi' ? 'दर' : 'Rate'}</th>
                       <th className="text-right px-4 py-2.5">{language === 'hi' ? 'कुल' : 'Total'}</th>
+                      {!saved && <th className="px-2"></th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -367,7 +462,29 @@ export default function VoiceBilling() {
                           {item.product_name}
                         </td>
                         <td className="px-4 py-2.5 text-center text-gray-600 dark:text-gray-400">
-                          {item.quantity} {item.unit || 'pcs'}
+                          <div className="inline-flex items-center gap-1.5">
+                            {!saved && (
+                              <button
+                                type="button"
+                                onClick={() => updateItemQty(i, -1)}
+                                className="p-1 rounded bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 cursor-pointer"
+                                aria-label="Decrease quantity"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                            )}
+                            <span>{item.quantity} {item.unit || 'pcs'}</span>
+                            {!saved && (
+                              <button
+                                type="button"
+                                onClick={() => updateItemQty(i, 1)}
+                                className="p-1 rounded bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 cursor-pointer"
+                                aria-label="Increase quantity"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-2.5 text-right text-gray-600 dark:text-gray-400">
                           {formatCurrency(item.unit_price)}
@@ -375,6 +492,18 @@ export default function VoiceBilling() {
                         <td className="px-4 py-2.5 text-right font-semibold text-gray-800 dark:text-gray-200">
                           {formatCurrency(item.subtotal || item.quantity * item.unit_price)}
                         </td>
+                        {!saved && (
+                          <td className="px-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => removeItem(i)}
+                              className="p-1 rounded hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 hover:text-red-500 cursor-pointer"
+                              aria-label="Remove item"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -403,8 +532,8 @@ export default function VoiceBilling() {
               </button>
               <button
                 onClick={handleConfirmAndSave}
-                disabled={saved || isProcessing}
-                className={`flex-1 px-4 py-3 rounded-xl text-sm font-semibold text-white flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md ${
+                disabled={saved || isProcessing || result.items.length === 0}
+                className={`flex-1 px-4 py-3 rounded-xl text-sm font-semibold text-white flex items-center justify-center gap-2 transition-all cursor-pointer shadow-md disabled:opacity-50 ${
                   saved ? 'bg-emerald-600' : 'gradient-primary hover:shadow-lg'
                 }`}
               >

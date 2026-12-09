@@ -28,6 +28,11 @@ wheels/
 server/venv/
 server/env/
 server/.venv/
+server/.python_packages/
+
+# Logs
+*.log
+server/*.log
 
 # Environment Variables
 .env

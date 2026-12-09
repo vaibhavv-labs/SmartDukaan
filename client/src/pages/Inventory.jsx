@@ -1,24 +1,57 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Plus, Search, Filter, Package, Edit2, Trash2, X, AlertTriangle, ChevronLeft, ChevronRight,
+  Plus, Search, Package, Edit2, Trash2, X, AlertTriangle,
+  ChevronLeft, ChevronRight, RefreshCw,
 } from 'lucide-react';
 import PageWrapper from '../components/layout/PageWrapper';
 import { useApp } from '../context/AppContext';
 import inventoryData from '../data/inventory.json';
 import { CATEGORIES, STOCK_STATUS } from '../utils/constants';
+import { api } from '../services/api';
 import {
-  formatCurrency, formatDate, getStockStatus, getExpiryStatus, getDaysUntilExpiry,
+  formatCurrency, getStockStatus, getExpiryStatus, getDaysUntilExpiry,
 } from '../utils/formatters';
 
 const ITEMS_PER_PAGE = 10;
 
-export default function Inventory() {
-  const { state } = useApp();
-  const { language } = state;
+function normalizeProduct(p) {
+  return {
+    id: p.id,
+    name: p.name,
+    nameHindi: p.name_hindi ?? p.nameHindi ?? null,
+    category: p.category,
+    stock: Number(p.stock ?? 0),
+    unit: p.unit || 'pkt',
+    costPrice: Number(p.cost_price ?? p.costPrice ?? 0),
+    sellPrice: Number(p.sell_price ?? p.sellPrice ?? 0),
+    minStock: Number(p.min_stock ?? p.minStock ?? 5),
+    expiryDate: p.expiry_date ?? p.expiryDate ?? null,
+    barcode: p.barcode ?? null,
+    lastSoldDate: p.last_sold_date ?? p.lastSoldDate ?? null,
+  };
+}
 
-  const [products, setProducts] = useState(inventoryData);
-  const [searchQuery, setSearchQuery] = useState('');
+export default function Inventory() {
+  const { state, dispatch } = useApp();
+  const { language } = state;
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [isLive, setIsLive] = useState(true);
+  const [errorMsg, setErrorMsg] = useState(null);
+
+  const searchQuery = searchParams.get('search') || '';
+  const setSearchQuery = (val) => {
+    const next = new URLSearchParams(searchParams);
+    if (val) next.set('search', val);
+    else next.delete('search');
+    setSearchParams(next, { replace: true });
+  };
+
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [stockFilter, setStockFilter] = useState('all');
   const [sortBy, setSortBy] = useState('name');
@@ -27,6 +60,41 @@ export default function Inventory() {
   const [showModal, setShowModal] = useState(false);
   const [editProduct, setEditProduct] = useState(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(null);
+  const [nowMs] = useState(() => Date.now());
+
+  const fetchProducts = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const data = await api.getProducts({ limit: 200 });
+      setProducts(Array.isArray(data) ? data.map(normalizeProduct) : []);
+      setIsLive(true);
+    } catch {
+      setProducts(inventoryData.map(normalizeProduct));
+      setIsLive(false);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api.getProducts({ limit: 200 })
+      .then((data) => {
+        if (!active) return;
+        setProducts(Array.isArray(data) ? data.map(normalizeProduct) : []);
+        setIsLive(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setProducts(inventoryData.map(normalizeProduct));
+        setIsLive(false);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
 
   /* ---- Filtering + Sorting + Pagination ---- */
   const filtered = useMemo(() => {
@@ -34,7 +102,9 @@ export default function Inventory() {
 
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
-      result = result.filter((p) => p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q));
+      result = result.filter(
+        (p) => p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q),
+      );
     }
     if (selectedCategory !== 'All') {
       result = result.filter((p) => p.category === selectedCategory);
@@ -43,18 +113,24 @@ export default function Inventory() {
       result = result.filter((p) => {
         const status = getStockStatus(p.stock, p.minStock);
         if (stockFilter === 'low') return status === 'LOW' || status === 'OUT';
-        if (stockFilter === 'expiring') return p.expiryDate && getDaysUntilExpiry(p.expiryDate) <= 7;
+        if (stockFilter === 'expiring') {
+          return p.expiryDate && getDaysUntilExpiry(p.expiryDate, nowMs) <= 15;
+        }
         return true;
       });
     }
 
     result.sort((a, b) => {
-      let valA, valB;
+      let valA;
+      let valB;
       switch (sortBy) {
         case 'name': valA = a.name.toLowerCase(); valB = b.name.toLowerCase(); break;
         case 'stock': valA = a.stock; valB = b.stock; break;
         case 'price': valA = a.sellPrice; valB = b.sellPrice; break;
-        case 'expiry': valA = a.expiryDate ? new Date(a.expiryDate).getTime() : Infinity; valB = b.expiryDate ? new Date(b.expiryDate).getTime() : Infinity; break;
+        case 'expiry':
+          valA = a.expiryDate ? new Date(a.expiryDate).getTime() : Infinity;
+          valB = b.expiryDate ? new Date(b.expiryDate).getTime() : Infinity;
+          break;
         default: valA = a.name; valB = b.name;
       }
       if (valA < valB) return sortDir === 'asc' ? -1 : 1;
@@ -63,15 +139,22 @@ export default function Inventory() {
     });
 
     return result;
-  }, [products, searchQuery, selectedCategory, stockFilter, sortBy, sortDir]);
+  }, [products, searchQuery, selectedCategory, stockFilter, sortBy, sortDir, nowMs]);
 
-  const totalPages = Math.ceil(filtered.length / ITEMS_PER_PAGE);
-  const paginated = filtered.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginated = filtered.slice((safePage - 1) * ITEMS_PER_PAGE, safePage * ITEMS_PER_PAGE);
 
   /* ---- Stats ---- */
   const totalProducts = products.length;
-  const lowStockCount = products.filter((p) => getStockStatus(p.stock, p.minStock) === 'LOW' || getStockStatus(p.stock, p.minStock) === 'OUT').length;
-  const expiringCount = products.filter((p) => p.expiryDate && getDaysUntilExpiry(p.expiryDate) <= 7 && getDaysUntilExpiry(p.expiryDate) >= 0).length;
+  const lowStockCount = products.filter((p) => {
+    const st = getStockStatus(p.stock, p.minStock);
+    return st === 'LOW' || st === 'OUT';
+  }).length;
+  const expiringCount = products.filter((p) => {
+    if (!p.expiryDate || p.stock <= 0) return false;
+    return getDaysUntilExpiry(p.expiryDate, nowMs) <= 15;
+  }).length;
   const totalValue = products.reduce((sum, p) => sum + p.stock * p.costPrice, 0);
 
   /* ---- Handlers ---- */
@@ -80,30 +163,85 @@ export default function Inventory() {
     else { setSortBy(col); setSortDir('asc'); }
   };
 
-  const handleDelete = (id) => {
-    setProducts((prev) => prev.filter((p) => p.id !== id));
+  const handleDelete = async (id) => {
+    setErrorMsg(null);
+    if (isLive) {
+      try {
+        await api.deleteProduct(id);
+        setProducts((prev) => prev.filter((p) => p.id !== id));
+      } catch (err) {
+        setErrorMsg(`Failed to delete product: ${err.message}`);
+      }
+    } else {
+      setProducts((prev) => prev.filter((p) => p.id !== id));
+    }
     setShowDeleteConfirm(null);
   };
 
-  const handleSave = (formData) => {
-    if (editProduct) {
-      setProducts((prev) => prev.map((p) => (p.id === editProduct.id ? { ...p, ...formData } : p)));
-    } else {
-      const newId = Math.max(...products.map((p) => p.id)) + 1;
-      setProducts((prev) => [...prev, { id: newId, ...formData }]);
+  const handleSave = async (formData) => {
+    setSaving(true);
+    setErrorMsg(null);
+    const payload = {
+      name: formData.name,
+      category: formData.category,
+      stock: formData.stock,
+      min_stock: formData.minStock,
+      cost_price: formData.costPrice,
+      sell_price: formData.sellPrice,
+      unit: formData.unit,
+      expiry_date: formData.expiryDate || null,
+    };
+
+    try {
+      if (isLive) {
+        if (editProduct) {
+          const updated = await api.updateProduct(editProduct.id, payload);
+          setProducts((prev) => prev.map((p) => (p.id === editProduct.id ? normalizeProduct(updated) : p)));
+        } else {
+          const created = await api.createProduct(payload);
+          setProducts((prev) => [...prev, normalizeProduct(created)]);
+          dispatch({
+            type: 'ADD_NOTIFICATION',
+            payload: { title: `Product added: ${created.name}`, time: 'Just now', type: 'inventory' },
+          });
+        }
+      } else if (editProduct) {
+        setProducts((prev) => prev.map((p) => (p.id === editProduct.id ? { ...p, ...formData } : p)));
+      } else {
+        const maxId = products.length > 0 ? Math.max(...products.map((p) => p.id)) : 0;
+        setProducts((prev) => [...prev, { id: maxId + 1, ...formData }]);
+      }
+      setShowModal(false);
+      setEditProduct(null);
+    } catch (err) {
+      setErrorMsg(`Failed to save product: ${err.message}`);
+    } finally {
+      setSaving(false);
     }
-    setShowModal(false);
-    setEditProduct(null);
   };
 
   return (
     <PageWrapper title="Inventory" titleHi="इन्वेंटरी">
+      {!isLive && (
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-xs flex items-center justify-between">
+          <span>Offline demo mode. Showing local sample inventory because the backend is unreachable.</span>
+          <button onClick={fetchProducts} className="font-semibold underline cursor-pointer">Retry</button>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-sm flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg(null)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+        </div>
+      )}
+
       {/* Stats Row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
           { label: language === 'hi' ? 'कुल प्रोडक्ट' : 'Total Products', value: totalProducts, color: 'text-primary-600', bg: 'bg-primary-50 dark:bg-primary-900/30' },
           { label: language === 'hi' ? 'कम स्टॉक' : 'Low Stock', value: lowStockCount, color: 'text-amber-600', bg: 'bg-amber-50 dark:bg-amber-900/30' },
-          { label: language === 'hi' ? 'एक्सपायरिंग' : 'Expiring Soon', value: expiringCount, color: 'text-red-600', bg: 'bg-red-50 dark:bg-red-900/30' },
+          { label: language === 'hi' ? 'एक्सपायरिंग' : 'Expiring ≤15d', value: expiringCount, color: 'text-red-600', bg: 'bg-red-50 dark:bg-red-900/30' },
           { label: language === 'hi' ? 'स्टॉक मूल्य' : 'Stock Value', value: formatCurrency(totalValue), color: 'text-blue-600', bg: 'bg-blue-50 dark:bg-blue-900/30' },
         ].map((stat, i) => (
           <motion.div key={i} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
@@ -117,7 +255,6 @@ export default function Inventory() {
       {/* Toolbar */}
       <div className="glass-card p-4">
         <div className="flex flex-col md:flex-row gap-3">
-          {/* Search */}
           <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2 flex-1 border border-transparent focus-within:border-primary-300">
             <Search className="w-4 h-4 text-gray-400 shrink-0" />
             <input
@@ -128,11 +265,10 @@ export default function Inventory() {
               className="bg-transparent text-sm outline-none w-full text-gray-700 dark:text-gray-200"
             />
             {searchQuery && (
-              <button onClick={() => setSearchQuery('')} className="text-gray-400 hover:text-gray-600"><X className="w-4 h-4" /></button>
+              <button onClick={() => setSearchQuery('')} className="text-gray-400 hover:text-gray-600 cursor-pointer"><X className="w-4 h-4" /></button>
             )}
           </div>
 
-          {/* Category filter */}
           <select
             value={selectedCategory}
             onChange={(e) => { setSelectedCategory(e.target.value); setCurrentPage(1); }}
@@ -141,7 +277,6 @@ export default function Inventory() {
             {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
 
-          {/* Stock filter */}
           <select
             value={stockFilter}
             onChange={(e) => { setStockFilter(e.target.value); setCurrentPage(1); }}
@@ -149,13 +284,20 @@ export default function Inventory() {
           >
             <option value="all">{language === 'hi' ? 'सब स्टॉक' : 'All Stock'}</option>
             <option value="low">{language === 'hi' ? 'कम / खत्म' : 'Low / Out'}</option>
-            <option value="expiring">{language === 'hi' ? 'एक्सपायरिंग' : 'Expiring ≤7d'}</option>
+            <option value="expiring">{language === 'hi' ? 'एक्सपायरिंग' : 'Expiring ≤15d'}</option>
           </select>
 
-          {/* Add button */}
+          <button
+            onClick={fetchProducts}
+            className="px-3 py-2 rounded-xl text-sm text-gray-600 dark:text-gray-300 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 flex items-center justify-center cursor-pointer"
+            aria-label="Refresh inventory"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+
           <button
             onClick={() => { setEditProduct(null); setShowModal(true); }}
-            className="gradient-primary text-white px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 hover:shadow-lg transition-shadow shrink-0"
+            className="gradient-primary text-white px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2 hover:shadow-lg transition-shadow shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             {language === 'hi' ? 'नया प्रोडक्ट' : 'Add Product'}
@@ -192,7 +334,11 @@ export default function Inventory() {
               </tr>
             </thead>
             <tbody>
-              {paginated.length === 0 ? (
+              {loading && products.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="text-center py-12 text-gray-400">Loading inventory...</td>
+                </tr>
+              ) : paginated.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="text-center py-12 text-gray-400">
                     <Package className="w-10 h-10 mx-auto mb-2 text-gray-300" />
@@ -202,8 +348,8 @@ export default function Inventory() {
               ) : (
                 paginated.map((product, idx) => {
                   const stockStatus = getStockStatus(product.stock, product.minStock);
-                  const statusConfig = STOCK_STATUS[stockStatus];
-                  const expiry = getExpiryStatus(product.expiryDate);
+                  const statusConfig = STOCK_STATUS[stockStatus] || STOCK_STATUS.OK;
+                  const expiry = getExpiryStatus(product.expiryDate, nowMs);
                   const margin = product.sellPrice - product.costPrice;
 
                   return (
@@ -211,7 +357,7 @@ export default function Inventory() {
                       key={product.id}
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
-                      transition={{ delay: idx * 0.03 }}
+                      transition={{ delay: idx * 0.02 }}
                       className="border-b border-gray-50 dark:border-gray-800/50 hover:bg-gray-50/50 dark:hover:bg-gray-800/30 transition-colors"
                     >
                       <td className="px-4 py-3">
@@ -248,14 +394,14 @@ export default function Inventory() {
                         <div className="flex items-center gap-1">
                           <button
                             onClick={() => { setEditProduct(product); setShowModal(true); }}
-                            className="p-1.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/30 text-gray-400 hover:text-blue-600 transition-colors"
+                            className="p-1.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-900/30 text-gray-400 hover:text-blue-600 transition-colors cursor-pointer"
                             aria-label="Edit product"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => setShowDeleteConfirm(product)}
-                            className="p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-400 hover:text-red-600 transition-colors"
+                            className="p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/30 text-gray-400 hover:text-red-600 transition-colors cursor-pointer"
                             aria-label="Delete product"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -271,26 +417,26 @@ export default function Inventory() {
         </div>
 
         {/* Pagination */}
-        {totalPages > 1 && (
+        {filtered.length > ITEMS_PER_PAGE && (
           <div className="flex items-center justify-between px-4 py-3 border-t border-gray-100 dark:border-gray-800">
             <p className="text-xs text-gray-500">
               {language === 'hi'
-                ? `${filtered.length} में से ${(currentPage - 1) * ITEMS_PER_PAGE + 1}-${Math.min(currentPage * ITEMS_PER_PAGE, filtered.length)} दिखा रहे हैं`
-                : `Showing ${(currentPage - 1) * ITEMS_PER_PAGE + 1}-${Math.min(currentPage * ITEMS_PER_PAGE, filtered.length)} of ${filtered.length}`}
+                ? `${filtered.length} में से ${(safePage - 1) * ITEMS_PER_PAGE + 1}-${Math.min(safePage * ITEMS_PER_PAGE, filtered.length)} दिखा रहे हैं`
+                : `Showing ${(safePage - 1) * ITEMS_PER_PAGE + 1}-${Math.min(safePage * ITEMS_PER_PAGE, filtered.length)} of ${filtered.length}`}
             </p>
             <div className="flex items-center gap-1">
-              <button onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} disabled={currentPage === 1}
-                className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 disabled:opacity-30 disabled:cursor-not-allowed">
+              <button onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} disabled={safePage === 1}
+                className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
                 <ChevronLeft className="w-4 h-4" />
               </button>
               {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
                 <button key={page} onClick={() => setCurrentPage(page)}
-                  className={`w-8 h-8 rounded-lg text-xs font-medium transition-colors ${page === currentPage ? 'bg-primary-500 text-white' : 'hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-400'}`}>
+                  className={`w-8 h-8 rounded-lg text-xs font-medium transition-colors cursor-pointer ${page === safePage ? 'bg-primary-500 text-white' : 'hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-600 dark:text-gray-400'}`}>
                   {page}
                 </button>
               ))}
-              <button onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} disabled={currentPage === totalPages}
-                className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 disabled:opacity-30 disabled:cursor-not-allowed">
+              <button onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} disabled={safePage === totalPages}
+                className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-500 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer">
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
@@ -303,6 +449,7 @@ export default function Inventory() {
         {showModal && (
           <ProductModal
             product={editProduct}
+            saving={saving}
             onSave={handleSave}
             onClose={() => { setShowModal(false); setEditProduct(null); }}
             language={language}
@@ -326,9 +473,9 @@ export default function Inventory() {
               </p>
               <div className="flex gap-3 justify-end">
                 <button onClick={() => setShowDeleteConfirm(null)}
-                  className="px-4 py-2 rounded-xl text-sm font-medium text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">Cancel</button>
+                  className="px-4 py-2 rounded-xl text-sm font-medium text-gray-600 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors cursor-pointer">Cancel</button>
                 <button onClick={() => handleDelete(showDeleteConfirm.id)}
-                  className="px-4 py-2 rounded-xl text-sm font-medium text-white bg-red-600 hover:bg-red-700 transition-colors">Delete</button>
+                  className="px-4 py-2 rounded-xl text-sm font-medium text-white bg-red-600 hover:bg-red-700 transition-colors cursor-pointer">Delete</button>
               </div>
             </motion.div>
           </motion.div>
@@ -339,17 +486,33 @@ export default function Inventory() {
 }
 
 /* ===== Product Add/Edit Modal ===== */
-function ProductModal({ product, onSave, onClose, language }) {
+function ProductModal({ product, saving, onSave, onClose, language }) {
   const [form, setForm] = useState({
-    name: product?.name || '',
-    category: product?.category || 'Grocery',
-    stock: product?.stock || 0,
-    costPrice: product?.costPrice || 0,
-    sellPrice: product?.sellPrice || 0,
-    unit: product?.unit || 'pkt',
-    expiryDate: product?.expiryDate || '',
-    minStock: product?.minStock || 5,
+    name: product?.name ?? '',
+    category: product?.category ?? 'Grocery',
+    stock: product?.stock ?? 0,
+    costPrice: product?.costPrice ?? 0,
+    sellPrice: product?.sellPrice ?? 0,
+    unit: product?.unit ?? 'pkt',
+    expiryDate: product?.expiryDate ?? '',
+    minStock: product?.minStock ?? 5,
   });
+
+  const categoryOptions = useMemo(() => {
+    const base = CATEGORIES.filter((c) => c !== 'All');
+    if (form.category && !base.includes(form.category)) {
+      return [form.category, ...base];
+    }
+    return base;
+  }, [form.category]);
+
+  const unitOptions = useMemo(() => {
+    const base = ['pkt', 'pcs', 'pc', 'bottle', 'bag', 'jar', 'sachet', 'kg', 'L'];
+    if (form.unit && !base.includes(form.unit)) {
+      return [form.unit, ...base];
+    }
+    return base;
+  }, [form.unit]);
 
   const handleChange = (field, value) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -359,22 +522,23 @@ function ProductModal({ product, onSave, onClose, language }) {
     e.preventDefault();
     onSave({
       ...form,
-      stock: Number(form.stock),
-      costPrice: Number(form.costPrice),
-      sellPrice: Number(form.sellPrice),
-      minStock: Number(form.minStock),
+      stock: Math.max(0, Number(form.stock)),
+      costPrice: Math.max(0, Number(form.costPrice)),
+      sellPrice: Math.max(0, Number(form.sellPrice)),
+      minStock: Math.max(0, Number(form.minStock)),
+      expiryDate: form.expiryDate || null,
       lastSoldDate: product?.lastSoldDate || new Date().toISOString().split('T')[0],
     });
   };
 
   const fields = [
     { key: 'name', label: 'Product Name', labelHi: 'प्रोडक्ट का नाम', type: 'text', required: true },
-    { key: 'category', label: 'Category', labelHi: 'श्रेणी', type: 'select', options: CATEGORIES.filter((c) => c !== 'All') },
-    { key: 'stock', label: 'Current Stock', labelHi: 'मौजूदा स्टॉक', type: 'number' },
-    { key: 'minStock', label: 'Minimum Stock Level', labelHi: 'न्यूनतम स्टॉक', type: 'number' },
-    { key: 'costPrice', label: 'Cost Price (₹)', labelHi: 'लागत मूल्य (₹)', type: 'number' },
-    { key: 'sellPrice', label: 'Selling Price (₹)', labelHi: 'बिक्री मूल्य (₹)', type: 'number' },
-    { key: 'unit', label: 'Unit', labelHi: 'इकाई', type: 'select', options: ['pkt', 'pc', 'bottle', 'bag', 'jar', 'sachet', 'kg', 'L'] },
+    { key: 'category', label: 'Category', labelHi: 'श्रेणी', type: 'select', options: categoryOptions },
+    { key: 'stock', label: 'Current Stock', labelHi: 'मौजूदा स्टॉक', type: 'number', min: 0 },
+    { key: 'minStock', label: 'Minimum Stock Level', labelHi: 'न्यूनतम स्टॉक', type: 'number', min: 0 },
+    { key: 'costPrice', label: 'Cost Price (₹)', labelHi: 'लागत मूल्य (₹)', type: 'number', min: 0 },
+    { key: 'sellPrice', label: 'Selling Price (₹)', labelHi: 'बिक्री मूल्य (₹)', type: 'number', min: 0 },
+    { key: 'unit', label: 'Unit', labelHi: 'इकाई', type: 'select', options: unitOptions },
     { key: 'expiryDate', label: 'Expiry Date', labelHi: 'एक्सपायरी तारीख', type: 'date' },
   ];
 
@@ -390,7 +554,7 @@ function ProductModal({ product, onSave, onClose, language }) {
               ? (language === 'hi' ? 'प्रोडक्ट बदलो' : 'Edit Product')
               : (language === 'hi' ? 'नया प्रोडक्ट जोड़ो' : 'Add New Product')}
           </h3>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400">
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400 cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -407,20 +571,26 @@ function ProductModal({ product, onSave, onClose, language }) {
                   {field.options.map((o) => <option key={o} value={o}>{o}</option>)}
                 </select>
               ) : (
-                <input type={field.type} value={form[field.key]} onChange={(e) => handleChange(field.key, e.target.value)}
+                <input
+                  type={field.type}
+                  min={field.min}
+                  step={field.type === 'number' ? 'any' : undefined}
+                  value={form[field.key]}
+                  onChange={(e) => handleChange(field.key, e.target.value)}
                   required={field.required}
-                  className="w-full bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2.5 text-sm text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 outline-none focus:border-primary-400" />
+                  className="w-full bg-gray-50 dark:bg-gray-800 rounded-xl px-3 py-2.5 text-sm text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 outline-none focus:border-primary-400"
+                />
               )}
             </div>
           ))}
           <div className="flex gap-3 pt-2">
             <button type="button" onClick={onClose}
-              className="flex-1 px-4 py-2.5 rounded-xl text-sm font-medium text-gray-600 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
+              className="flex-1 px-4 py-2.5 rounded-xl text-sm font-medium text-gray-600 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors cursor-pointer">
               {language === 'hi' ? 'रद्द करें' : 'Cancel'}
             </button>
-            <button type="submit"
-              className="flex-1 gradient-primary text-white px-4 py-2.5 rounded-xl text-sm font-semibold hover:shadow-lg transition-shadow">
-              {product ? (language === 'hi' ? 'सेव करो' : 'Save Changes') : (language === 'hi' ? 'जोड़ो' : 'Add Product')}
+            <button type="submit" disabled={saving}
+              className="flex-1 gradient-primary text-white px-4 py-2.5 rounded-xl text-sm font-semibold hover:shadow-lg transition-shadow cursor-pointer disabled:opacity-60">
+              {saving ? 'Saving...' : product ? (language === 'hi' ? 'सेव करो' : 'Save Changes') : (language === 'hi' ? 'जोड़ो' : 'Add Product')}
             </button>
           </div>
         </form>

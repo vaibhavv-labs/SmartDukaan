@@ -4,10 +4,87 @@ The core business brain: Expiry Risk Ranking, Dead Stock Detection,
 Cash-Flow Forecasting, Smart Reorder Suggestions, and Udhaar Risk Scoring.
 """
 
-from datetime import datetime, date, timedelta
-from typing import List, Dict, Any
+from datetime import datetime, date, timedelta, timezone
+from typing import List, Optional
 from sqlalchemy.orm import Session
 from app.models import Product, Customer, Sale, SaleItem, Insight
+
+
+def utcnow_naive() -> datetime:
+    """Return current UTC datetime as naive datetime matching SQLite storage."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def recalculate_customer_risk(customer: Customer, now: Optional[datetime] = None) -> float:
+    """
+    Recomputes risk_score (0-100) and trust_tier consistently across all routes.
+    """
+    now = now or utcnow_naive()
+    pending = max(0.0, float(customer.pending_amount or 0.0))
+
+    if pending <= 0.0:
+        customer.risk_score = 0.0
+        customer.trust_tier = "Platinum"
+        return 0.0
+
+    limit = float(customer.credit_limit or 5000.0)
+    limit_ratio = (pending / limit) if limit > 0 else 1.0
+
+    if customer.last_payment_date:
+        days_since_payment = max(0, (now - customer.last_payment_date).days)
+    elif customer.created_at:
+        days_since_payment = max(0, (now - customer.created_at).days)
+    else:
+        days_since_payment = 30
+
+    score = min(100.0, round((limit_ratio * 55.0) + min(days_since_payment, 45), 1))
+    customer.risk_score = score
+
+    if score >= 75.0:
+        customer.trust_tier = "High Risk"
+    elif score >= 50.0:
+        customer.trust_tier = "Moderate"
+    elif score >= 25.0:
+        customer.trust_tier = "Good"
+    else:
+        customer.trust_tier = "Platinum"
+
+    return score
+
+
+def get_dead_stock_products(
+    db: Session,
+    products: Optional[List[Product]] = None,
+    now: Optional[datetime] = None,
+    threshold_days: int = 20,
+) -> List[dict]:
+    """Identify slow-moving items with stock > 10 and 0 sales in threshold_days."""
+    now = now or utcnow_naive()
+    if products is None:
+        products = db.query(Product).all()
+
+    cutoff = now - timedelta(days=threshold_days)
+    recent_sold_names = {
+        row[0]
+        for row in db.query(SaleItem.product_name)
+        .join(Sale)
+        .filter(Sale.created_at >= cutoff)
+        .distinct()
+        .all()
+    }
+
+    dead_stock_items = []
+    for p in products:
+        if p.stock > 10:
+            has_recent_sale = p.name in recent_sold_names or (
+                p.last_sold_date is not None and p.last_sold_date >= cutoff
+            )
+            if not has_recent_sale:
+                capital_locked = round(p.stock * p.cost_price, 2)
+                dead_stock_items.append({"product": p, "capital": capital_locked})
+
+    dead_stock_items.sort(key=lambda x: x["capital"], reverse=True)
+    return dead_stock_items
 
 
 def run_intelligence_engine(db: Session) -> List[Insight]:
@@ -15,12 +92,11 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
     Runs all proactive analysis algorithms across products, sales, and customers.
     Stores and refreshes actionable insights in the database.
     """
-    # Clear previous automated insights so we keep recommendations fresh
     db.query(Insight).delete()
     db.commit()
 
     generated_insights: List[Insight] = []
-    now = datetime.utcnow()
+    now = utcnow_naive()
     today = date.today()
 
     # 1. EXPIRY RISK ALERTS (Ranked by capital-at-risk)
@@ -37,7 +113,6 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
                     "capital": capital_at_risk,
                 })
 
-    # Sort by capital-at-risk descending
     expiring_products.sort(key=lambda x: x["capital"], reverse=True)
 
     for item in expiring_products[:4]:
@@ -45,16 +120,27 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
         days = item["days_left"]
         capital = item["capital"]
 
-        if days <= 5:
+        if days < 0:
+            severity = "critical"
+            ago = abs(days)
+            title = f"Expired: {p.name} ({ago} day{'s' if ago != 1 else ''} ago)"
+            desc = f"{p.stock} {p.unit} already expired {ago} day{'s' if ago != 1 else ''} ago. ₹{capital} capital at risk."
+            action = "Remove from active shelf immediately and request distributor return/write-off"
+        elif days == 0:
+            severity = "critical"
+            title = f"Urgent: {p.name} expires today"
+            desc = f"{p.stock} {p.unit} expiring today. ₹{capital} capital at risk of total loss."
+            action = "Put on 40% flash clearance shelf today"
+        elif days <= 5:
             severity = "critical"
             title = f"Urgent: {p.name} expiring in {days} days"
             desc = f"{p.stock} {p.unit} expiring soon. ₹{capital} capital at risk of total loss."
-            action = f"Put on 30% discount shelf immediately or bundle with high-velocity items"
+            action = "Put on 30% discount shelf immediately or bundle with high-velocity items"
         else:
             severity = "warning"
             title = f"{p.name} expires in {days} days"
             desc = f"{p.stock} {p.unit} remaining (₹{capital} capital invested). Sell velocity is slow."
-            action = f"Offer bundle promo: Buy 2 get 10% off"
+            action = "Offer bundle promo: Buy 2 get 10% off"
 
         insight = Insight(
             type="expiry_risk",
@@ -68,21 +154,8 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
         db.add(insight)
         generated_insights.append(insight)
 
-    # 2. DEAD STOCK DETECTION (Items unsold for > 20 days or high stock low movement)
-    dead_stock_items = []
-    for p in products:
-        if p.stock > 10:
-            # Check sales in last 20 days
-            recent_sold = db.query(SaleItem).join(Sale).filter(
-                SaleItem.product_name == p.name,
-                Sale.created_at >= now - timedelta(days=20)
-            ).count()
-
-            if recent_sold == 0:
-                capital_locked = round(p.stock * p.cost_price, 2)
-                dead_stock_items.append({"product": p, "capital": capital_locked})
-
-    dead_stock_items.sort(key=lambda x: x["capital"], reverse=True)
+    # 2. DEAD STOCK DETECTION (Items unsold for > 20 days with stock > 10)
+    dead_stock_items = get_dead_stock_products(db, products=products, now=now)
     for item in dead_stock_items[:3]:
         p = item["product"]
         capital = item["capital"]
@@ -98,8 +171,9 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
         db.add(insight)
         generated_insights.append(insight)
 
-    # 3. SMART REORDER SUGGESTIONS (Stock below min_stock)
+    # 3. SMART REORDER SUGGESTIONS (Stock at or below min_stock)
     low_stock = [p for p in products if p.stock <= p.min_stock]
+    low_stock.sort(key=lambda p: (p.stock / p.min_stock) if p.min_stock > 0 else p.stock)
     for p in low_stock[:3]:
         reorder_qty = max(20, int(p.min_stock * 3))
         estimated_cost = round(reorder_qty * p.cost_price, 2)
@@ -122,49 +196,35 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
 
     for c in customers:
         total_udhaar += c.pending_amount
-        # Compute dynamic risk score (0-100)
-        limit_ratio = (c.pending_amount / c.credit_limit) if c.credit_limit > 0 else 1.0
-        days_since_payment = 0
-        if c.last_payment_date:
-            days_since_payment = (now - c.last_payment_date).days
-
-        # Risk formula: base score from limit ratio + penalty for overdue payment delay
-        score = min(100.0, round((limit_ratio * 55.0) + (min(days_since_payment, 45) * 1.0), 1))
-        c.risk_score = score
-
-        if score >= 75.0:
-            c.trust_tier = "High Risk"
+        recalculate_customer_risk(c, now=now)
+        if c.trust_tier == "High Risk":
             high_risk_customers.append(c)
-        elif score >= 50.0:
-            c.trust_tier = "Moderate"
-        elif score >= 25.0:
-            c.trust_tier = "Good"
-        else:
-            c.trust_tier = "Platinum"
 
+    high_risk_customers.sort(key=lambda c: c.pending_amount, reverse=True)
     for c in high_risk_customers[:3]:
+        util_pct = int((c.pending_amount / c.credit_limit) * 100) if c.credit_limit > 0 else 100
         insight = Insight(
             type="udhaar_risk",
             severity="critical",
-            title=f"High Udhaar Risk: {c.name} (₹{c.pending_amount})",
-            description=f"Pending balance is {int((c.pending_amount/c.credit_limit)*100)}% of limit. Risk score: {c.risk_score}/100.",
+            title=f"High Udhaar Risk: {c.name} (₹{c.pending_amount:,.0f})",
+            description=f"Pending balance is {util_pct}% of limit. Risk score: {c.risk_score}/100.",
             capital_at_risk=c.pending_amount,
-            recommended_action=f"Send WhatsApp payment reminder link or pause new credit",
+            recommended_action="Send WhatsApp payment reminder link or pause new credit",
             created_at=now,
         )
         db.add(insight)
         generated_insights.append(insight)
 
     # 5. CASH-FLOW FORECASTING
-    upcoming_supplier_dues = 14500.0  # Estimated wholesaler weekly supply
-    projected_recovery = total_udhaar * 0.45  # Expected 45% recovery rate
+    upcoming_supplier_dues = 14500.0
+    projected_recovery = total_udhaar * 0.45
     if projected_recovery < upcoming_supplier_dues:
         shortfall = round(upcoming_supplier_dues - projected_recovery, 2)
         insight = Insight(
             type="cashflow_forecast",
             severity="info",
-            title=f"Weekly Cash-Flow Alert: ₹{shortfall} projected shortfall",
-            description=f"Wholesaler delivery due this Friday (₹{upcoming_supplier_dues}). Udhaar recovery projection is ₹{round(projected_recovery, 2)}.",
+            title=f"Weekly Cash-Flow Alert: ₹{shortfall:,.0f} projected shortfall",
+            description=f"Wholesaler delivery due this Friday (₹{upcoming_supplier_dues:,.0f}). Udhaar recovery projection is ₹{round(projected_recovery, 2):,.0f}.",
             capital_at_risk=shortfall,
             recommended_action="Target 5 customer collections today to secure cash reserves",
             created_at=now,
