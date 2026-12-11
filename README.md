@@ -19,7 +19,7 @@ The GST, WhatsApp/SMS, live payment confirmation, bank connection, and cloud-syn
 
 - Frontend: React 19, Vite, Tailwind CSS
 - Backend: FastAPI, SQLAlchemy, JWT authentication
-- Database: SQLite locally and Render Postgres for the free hosted college demo
+- Database: SQLite locally and in the free hosted college demo
 - AI scanning: Gemini API or an optional local Ollama vision model
 
 ## Run locally
@@ -60,7 +60,7 @@ Open `http://localhost:5173`. Leave `VITE_API_URL` blank locally so Vite proxies
 
 ## Deploy the full app
 
-The frontend deploys on Vercel. The FastAPI backend runs as a separate Render web service, with a free Render Postgres database for the college demo. Vercel static hosting alone cannot safely persist the app database.
+The frontend deploys on Vercel. The FastAPI backend runs as a separate free Render web service for the college demo. Vercel static hosting alone cannot run the API or store its database.
 
 ### 1. Push this repository to GitHub
 
@@ -71,7 +71,7 @@ git push origin main
 ### 2. Deploy the API from Render
 
 1. In Render, select **New** then **Blueprint** and choose this GitHub repository.
-2. Render reads `render.yaml` and creates `smartdukaan-api` on its free web-service plan plus a free Postgres database.
+2. Render reads `render.yaml` and creates only `smartdukaan-api` on its free web-service plan. It does not request a paid disk or another database.
 3. In the service Environment settings, add values for:
    - `CORS_ORIGINS` after the Vercel frontend URL is known, for example `https://smartdukaan.vercel.app`
    - `GEMINI_API_KEY` if AI scans or Gemini voice processing are required
@@ -102,7 +102,7 @@ VITE_API_URL=https://smartdukaan-api.onrender.com/api/v1
 - Set `VITE_DEMO_BYPASS=false` on Vercel.
 - Set exactly the production Vercel domain in `CORS_ORIGINS`. Do not use `*` with credentialed requests.
 - Confirm login, product creation, billing, Khata entry, image scan, backup, and restore after deployment.
-- Render's free Postgres database is temporary and expires after 30 days. Upgrade the database before a long-term deployment.
+- A free Render web service has temporary storage. It can reset SQLite data after a restart, redeploy, or inactivity. Use managed Postgres before a long-term deployment.
 - Use clear, well-lit full-page images for handwritten-Khata scanning. The app shows a review screen before saving scanned entries.
 
 ## Verification commands
