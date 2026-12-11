@@ -2,6 +2,7 @@ services:
   - type: web
     name: smartdukaan-api
     runtime: python
+    plan: free
     rootDir: server
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
@@ -16,7 +17,9 @@ services:
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: DATABASE_URL
-        value: sqlite:////var/data/kiranamind.db
+        fromDatabase:
+          name: smartdukaan-db
+          property: connectionString
       - key: CORS_ORIGINS
         sync: false
       - key: GEMINI_API_KEY
@@ -27,7 +30,8 @@ services:
         sync: false
       - key: INITIAL_ADMIN_PASSWORD
         sync: false
-    disk:
-      name: smartdukaan-data
-      mountPath: /var/data
-      sizeGB: 1
+databases:
+  - name: smartdukaan-db
+    databaseName: smartdukaan
+    user: smartdukaan
+    plan: free

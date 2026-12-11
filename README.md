@@ -19,7 +19,7 @@ The GST, WhatsApp/SMS, live payment confirmation, bank connection, and cloud-syn
 
 - Frontend: React 19, Vite, Tailwind CSS
 - Backend: FastAPI, SQLAlchemy, JWT authentication
-- Database: SQLite locally and on a persistent demo server volume
+- Database: SQLite locally and Render Postgres for the free hosted college demo
 - AI scanning: Gemini API or an optional local Ollama vision model
 
 ## Run locally
@@ -60,7 +60,7 @@ Open `http://localhost:5173`. Leave `VITE_API_URL` blank locally so Vite proxies
 
 ## Deploy the full app
 
-The frontend deploys on Vercel. The FastAPI backend must run as a separate persistent web service because Vercel static hosting cannot safely persist the SQLite database. The included `render.yaml` provides a ready backend blueprint for Render.
+The frontend deploys on Vercel. The FastAPI backend runs as a separate Render web service, with a free Render Postgres database for the college demo. Vercel static hosting alone cannot safely persist the app database.
 
 ### 1. Push this repository to GitHub
 
@@ -71,7 +71,7 @@ git push origin main
 ### 2. Deploy the API from Render
 
 1. In Render, select **New** then **Blueprint** and choose this GitHub repository.
-2. Render reads `render.yaml` and creates `smartdukaan-api` with a persistent disk for the SQLite database.
+2. Render reads `render.yaml` and creates `smartdukaan-api` on its free web-service plan plus a free Postgres database.
 3. In the service Environment settings, add values for:
    - `CORS_ORIGINS` after the Vercel frontend URL is known, for example `https://smartdukaan.vercel.app`
    - `GEMINI_API_KEY` if AI scans or Gemini voice processing are required
@@ -102,6 +102,7 @@ VITE_API_URL=https://smartdukaan-api.onrender.com/api/v1
 - Set `VITE_DEMO_BYPASS=false` on Vercel.
 - Set exactly the production Vercel domain in `CORS_ORIGINS`. Do not use `*` with credentialed requests.
 - Confirm login, product creation, billing, Khata entry, image scan, backup, and restore after deployment.
+- Render's free Postgres database is temporary and expires after 30 days. Upgrade the database before a long-term deployment.
 - Use clear, well-lit full-page images for handwritten-Khata scanning. The app shows a review screen before saving scanned entries.
 
 ## Verification commands
@@ -119,4 +120,4 @@ npm run build
 
 ## Important project limitation
 
-This repository is suitable for a college demonstration. A commercial deployment should move from SQLite to managed PostgreSQL, use a proper migration system, configure real provider accounts, add monitoring/backups, and complete a security review.
+This repository is suitable for a college demonstration. A commercial deployment should use a paid managed PostgreSQL database, add a proper migration system, configure real provider accounts, add monitoring/backups, and complete a security review.
