@@ -1,24 +1,59 @@
-import { NavLink, useLocation } from 'react-router-dom';
+import { useState, useRef, useEffect } from 'react';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard, Package, ShoppingCart, BookOpen, Brain,
-  Mic, ScanLine, Receipt, Settings, X, ChevronLeft,
-  Globe, Store,
+  Mic, ScanLine, Receipt, ReceiptText, Settings, X, ChevronLeft,
+  ChevronDown, Check, Globe, Store, LogOut, WalletCards, BadgeCheck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { NAV_ITEMS } from '../../utils/constants';
 
 const iconMap = {
   LayoutDashboard, Package, ShoppingCart, BookOpen, Brain,
-  Mic, ScanLine, Receipt, Settings,
+  Mic, ScanLine, Receipt, ReceiptText, Settings, WalletCards, BadgeCheck,
 };
+
+const LANGUAGE_OPTIONS = [
+  { code: 'en', label: 'English' },
+  { code: 'hi', label: 'हिंदी' },
+  { code: 'mr', label: 'मराठी' },
+];
 
 export default function Sidebar() {
   const { state, dispatch } = useApp();
   const { sidebarOpen, language } = state;
   const location = useLocation();
+  const navigate = useNavigate();
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const langMenuRef = useRef(null);
 
   const toggle = () => dispatch({ type: 'TOGGLE_SIDEBAR' });
+
+  const handleLogout = () => {
+    dispatch({ type: 'LOGOUT' });
+    navigate('/login', { replace: true });
+  };
+
+  useEffect(() => {
+    if (!langMenuOpen) return undefined;
+    const handlePointerDown = (event) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(event.target)) {
+        setLangMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setLangMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [langMenuOpen]);
+
+  const activeLanguage = LANGUAGE_OPTIONS.find((opt) => opt.code === language) || LANGUAGE_OPTIONS[0];
 
   return (
     <>
@@ -136,26 +171,73 @@ export default function Sidebar() {
         </nav>
 
         {/* Bottom controls */}
-        <div className="px-3 py-3 border-t border-[#e8e3d9] dark:border-gray-800 space-y-2 shrink-0">
-          <div className={`flex items-center gap-3 px-3 py-2 text-sm text-gray-600 ${!sidebarOpen ? 'justify-center' : ''}`}>
+        <div ref={langMenuRef} className="relative px-3 py-3 border-t border-[#e8e3d9] dark:border-gray-800 shrink-0">
+          {langMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Select language"
+              className={`absolute bottom-full mb-2 bg-[#fffdfa] dark:bg-surface-dark border border-[#e8e3d9] dark:border-gray-700 rounded-xl shadow-xl p-1.5 z-50 ${
+                sidebarOpen ? 'left-3 right-3' : 'left-3 w-40'
+              }`}
+            >
+              {LANGUAGE_OPTIONS.map((opt) => {
+                const selected = opt.code === language;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    onClick={() => {
+                      dispatch({ type: 'SET_LANGUAGE', payload: opt.code });
+                      setLangMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-primary-50 text-primary-700 font-semibold'
+                        : 'text-gray-700 hover:bg-[#f5f1e9]'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    {selected && <Check className="w-4 h-4 text-primary-600 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setLangMenuOpen((prev) => !prev)}
+            aria-haspopup="menu"
+            aria-expanded={langMenuOpen}
+            aria-label="Choose language"
+            title={activeLanguage.label}
+            className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm text-gray-700 hover:bg-[#f5f1e9] transition-colors cursor-pointer ${
+              !sidebarOpen ? 'justify-center' : ''
+            }`}
+          >
             <Globe className="w-4.5 h-4.5 text-primary-600 shrink-0" />
             {sidebarOpen && (
-              <label className="sr-only" htmlFor="app-language">Language</label>
+              <>
+                <span className="flex-1 text-left font-semibold truncate">{activeLanguage.label}</span>
+                <ChevronDown className={`w-4 h-4 text-gray-400 transition-transform ${langMenuOpen ? 'rotate-180' : ''}`} />
+              </>
             )}
-            {sidebarOpen && (
-              <select
-                id="app-language"
-                value={language}
-                onChange={(event) => dispatch({ type: 'SET_LANGUAGE', payload: event.target.value })}
-                className="min-w-0 flex-1 bg-transparent text-sm font-semibold outline-none cursor-pointer"
-                aria-label="Choose language"
-              >
-                <option value="en">English</option>
-                <option value="hi">हिंदी</option>
-                <option value="mr">मराठी</option>
-              </select>
-            )}
-          </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            aria-label="Logout"
+            title="Logout"
+            className={`mt-1 w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium text-red-600 hover:bg-red-50 transition-colors cursor-pointer ${
+              !sidebarOpen ? 'justify-center' : ''
+            }`}
+          >
+            <LogOut className="w-4.5 h-4.5 shrink-0" />
+            {sidebarOpen && <span className="truncate">Logout</span>}
+          </button>
         </div>
       </aside>
     </>

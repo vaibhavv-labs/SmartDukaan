@@ -13,9 +13,12 @@ export const NAV_ITEMS = [
   { key: 'khata', label: 'Khata', labelHi: 'खाता बुक', labelMr: 'खातेवही', path: '/khata', icon: 'BookOpen' },
   { key: 'insights', label: 'Insights', labelHi: 'सुझाव', labelMr: 'सूचना', path: '/insights', icon: 'Brain' },
   { key: 'divider1', type: 'divider', label: 'Tools', labelHi: 'टूल्स', labelMr: 'साधने' },
+  { key: 'manual-bill', label: 'Manual bill', labelHi: 'मैनुअल बिल', labelMr: 'मॅन्युअल बिल', path: '/manual-bill', icon: 'ReceiptText' },
   { key: 'voice', label: 'Voice bill', labelHi: 'आवाज़ बिल', labelMr: 'आवाज बिल', path: '/voice-billing', icon: 'Mic' },
   { key: 'khata-scan', label: 'Scan khata', labelHi: 'खाता स्कैन', labelMr: 'खातेवही स्कॅन', path: '/khata-scan', icon: 'ScanLine' },
   { key: 'bill-scan', label: 'Scan bill', labelHi: 'बिल स्कैन', labelMr: 'बिल स्कॅन', path: '/bill-scan', icon: 'Receipt' },
+  { key: 'operations', label: 'Operations', labelHi: 'संचालन', labelMr: 'कामकाज', path: '/operations', icon: 'WalletCards' },
+  { key: 'demo', label: 'Demo integrations', labelHi: 'डेमो इंटीग्रेशन', labelMr: 'डेमो इंटिग्रेशन', path: '/demo-integrations', icon: 'BadgeCheck' },
   { key: 'divider2', type: 'divider', label: 'Account', labelHi: 'सेटिंग्स', labelMr: 'सेटिंग्ज' },
   { key: 'settings', label: 'Settings', labelHi: 'सेटिंग्स', labelMr: 'सेटिंग्ज', path: '/settings', icon: 'Settings' },
 ];

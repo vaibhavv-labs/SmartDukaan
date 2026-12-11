@@ -35,6 +35,7 @@ export default function Dashboard() {
   const { language } = state;
   const tr = (english, hindi, marathi) => localize(language, english, hindi, marathi);
   const [liveStats, setLiveStats] = useState(null);
+  const [salesForecast, setSalesForecast] = useState(null);
   const [nowMs] = useState(() => Date.now());
   const [todayStr] = useState(() => new Date().toISOString().split('T')[0]);
 
@@ -45,6 +46,14 @@ export default function Dashboard() {
         if (isMounted) setLiveStats(data);
       })
       .catch((err) => console.log('Dashboard fallback to mock data:', err.message));
+    return () => { isMounted = false; };
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+    api.getSalesForecast(7)
+      .then((data) => { if (isMounted) setSalesForecast(data); })
+      .catch(() => { /* Forecast appears after sales history is available. */ });
     return () => { isMounted = false; };
   }, []);
 
@@ -173,7 +182,10 @@ export default function Dashboard() {
           <Link to="/insights" className="px-3.5 py-2.5 rounded-xl border border-[#dfd8cc] dark:border-gray-700 text-[13px] font-bold text-gray-700 dark:text-gray-200 hover:bg-[#fffdfa] dark:hover:bg-surface-dark transition-colors">
             Review alerts {stats.activeAlerts > 0 && <span className="ml-1.5 rounded-full bg-accent-100 text-accent-700 px-1.5 py-0.5 text-[11px]">{stats.activeAlerts}</span>}
           </Link>
-          <Link to="/voice-billing" className="primary-action px-3.5 py-2.5 rounded-xl text-[13px] font-bold flex items-center gap-1.5">
+          <Link to="/voice-billing" className="px-3.5 py-2.5 rounded-xl border border-[#dfd8cc] dark:border-gray-700 text-[13px] font-bold text-gray-700 dark:text-gray-200 hover:bg-[#fffdfa] dark:hover:bg-surface-dark transition-colors">
+            Voice bill
+          </Link>
+          <Link to="/manual-bill" className="primary-action px-3.5 py-2.5 rounded-xl text-[13px] font-bold flex items-center gap-1.5">
             Create a bill <ArrowUpRight className="w-4 h-4" />
           </Link>
         </div>
@@ -251,6 +263,33 @@ export default function Dashboard() {
           </motion.div>
         ))}
       </div>
+
+      {salesForecast && (
+        <motion.section {...fadeUp} transition={{ ...fadeUp.transition, delay: 0.25 }} className="glass-card p-5">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-primary-600">Demand forecast</p>
+              <h2 className="mt-1 text-lg font-extrabold text-[#1e2926] dark:text-white">
+                Expected sales: {formatCurrency(salesForecast.predicted_revenue)} in the next {salesForecast.horizon_days} days
+              </h2>
+              <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Based on the weighted average of the last 28 days of recorded bills.</p>
+            </div>
+            <Link to="/inventory" className="shrink-0 text-xs font-bold text-primary-700 dark:text-primary-300 hover:underline">Review inventory →</Link>
+          </div>
+          <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {salesForecast.predictions?.filter((item) => item.status === 'ready').slice(0, 3).map((item) => (
+              <div key={item.product_id} className="rounded-xl bg-primary-50/70 dark:bg-primary-900/20 px-3.5 py-3">
+                <p className="truncate text-sm font-bold text-gray-800 dark:text-gray-100">{item.product_name}</p>
+                <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">Expected: {item.forecast_quantity} {item.unit} · Stock cover: {item.stock_cover_days ?? '—'} days</p>
+                {item.recommended_reorder > 0 && <p className="mt-1 text-xs font-bold text-accent-700">Reorder {item.recommended_reorder} {item.unit}</p>}
+              </div>
+            ))}
+            {!salesForecast.predictions?.some((item) => item.status === 'ready') && (
+              <p className="text-sm text-gray-500 dark:text-gray-400">Add sales on at least 3 different days to unlock product-level demand predictions.</p>
+            )}
+          </div>
+        </motion.section>
+      )}
 
       {/* ===== Charts Row ===== */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

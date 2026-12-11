@@ -3,35 +3,66 @@ import { api } from '../services/api';
 
 const AppContext = createContext(null);
 const STORAGE_KEY = 'kiranamind_settings';
+const TOKEN_KEY = 'kiranamind_token';
+const USER_KEY = 'kiranamind_user';
+const LOGGED_OUT_KEY = 'kiranamind_logged_out';
 
 const defaultState = {
   language: 'en', // 'en', 'hi', or 'mr'
   sidebarOpen: true,
-  shopName: 'Sharma General Store',
-  ownerName: 'Rajesh Sharma',
-  ownerPhone: '9876543210',
-  address: 'Shop #4, Main Market, Delhi',
-  upiId: 'rajesh.sharma@okhdfcbank',
+  authToken: null,
+  currentUser: null,
+  shopName: '',
+  ownerName: '',
+  ownerPhone: '',
+  address: '',
+  upiId: '',
+  gstin: '',
   deadStockDays: 20,
   expiryWarningDays: 15,
   lowStockThreshold: 50,
   notifications: [],
 };
 
+function persistAuth(token, user, explicitLogout = false) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token && user) {
+      window.localStorage.setItem(TOKEN_KEY, token);
+      window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+      window.localStorage.removeItem(LOGGED_OUT_KEY);
+    } else {
+      window.localStorage.removeItem(TOKEN_KEY);
+      window.localStorage.removeItem(USER_KEY);
+      if (explicitLogout) {
+        window.localStorage.setItem(LOGGED_OUT_KEY, '1');
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function loadInitialState() {
   if (typeof window === 'undefined') return defaultState;
   try {
+    const token = window.localStorage.getItem(TOKEN_KEY);
+    const savedUserRaw = window.localStorage.getItem(USER_KEY);
+    const savedUser = savedUserRaw ? JSON.parse(savedUserRaw) : null;
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (!saved) return defaultState;
-    const parsed = JSON.parse(saved);
+    const parsed = saved ? JSON.parse(saved) : {};
+    const hasSession = Boolean(token && savedUser);
     return {
       ...defaultState,
+      authToken: hasSession ? token : null,
+      currentUser: hasSession ? savedUser : null,
       language: ['en', 'hi', 'mr'].includes(parsed.language) ? parsed.language : 'en',
-      shopName: parsed.shopName || defaultState.shopName,
-      ownerName: parsed.ownerName || defaultState.ownerName,
-      ownerPhone: parsed.ownerPhone || defaultState.ownerPhone,
-      address: parsed.address || defaultState.address,
-      upiId: parsed.upiId || defaultState.upiId,
+      shopName: hasSession ? (savedUser.store_name ?? '') : '',
+      ownerName: hasSession ? (savedUser.full_name ?? '') : '',
+      ownerPhone: hasSession ? (savedUser.phone ?? '') : '',
+      address: hasSession ? (savedUser.address ?? '') : '',
+      upiId: hasSession ? (savedUser.upi_id ?? '') : '',
+      gstin: hasSession ? (savedUser.gstin ?? '') : '',
       deadStockDays: Number(parsed.deadStockDays ?? defaultState.deadStockDays),
       expiryWarningDays: Number(parsed.expiryWarningDays ?? defaultState.expiryWarningDays),
       lowStockThreshold: Number(parsed.lowStockThreshold ?? defaultState.lowStockThreshold),
@@ -49,8 +80,57 @@ function appReducer(state, action) {
       return { ...state, sidebarOpen: !state.sidebarOpen };
     case 'SET_SIDEBAR':
       return { ...state, sidebarOpen: action.payload };
-    case 'UPDATE_SETTINGS':
-      return { ...state, ...action.payload };
+    case 'LOGIN_SUCCESS': {
+      const { access_token, user } = action.payload;
+      persistAuth(access_token, user);
+      return {
+        ...state,
+        authToken: access_token,
+        currentUser: user,
+        shopName: user?.store_name ?? '',
+        ownerName: user?.full_name ?? '',
+        ownerPhone: user?.phone ?? '',
+        address: user?.address ?? '',
+        upiId: user?.upi_id ?? '',
+        gstin: user?.gstin ?? '',
+        notifications: [],
+      };
+    }
+    case 'LOGOUT':
+      persistAuth(null, null, true);
+      return {
+        ...state,
+        authToken: null,
+        currentUser: null,
+        shopName: '',
+        ownerName: '',
+        ownerPhone: '',
+        address: '',
+        upiId: '',
+        gstin: '',
+        notifications: [],
+      };
+    case 'UPDATE_SETTINGS': {
+      const nextUser = state.currentUser
+        ? {
+          ...state.currentUser,
+          store_name: action.payload.shopName ?? state.currentUser.store_name,
+          full_name: action.payload.ownerName ?? state.currentUser.full_name,
+          phone: action.payload.ownerPhone ?? state.currentUser.phone,
+          address: action.payload.address ?? state.currentUser.address,
+          upi_id: action.payload.upiId ?? state.currentUser.upi_id,
+          gstin: action.payload.gstin ?? state.currentUser.gstin,
+        }
+        : null;
+      if (state.authToken && nextUser) {
+        persistAuth(state.authToken, nextUser);
+      }
+      return {
+        ...state,
+        ...action.payload,
+        currentUser: nextUser,
+      };
+    }
     case 'ADD_NOTIFICATION':
       return { ...state, notifications: [action.payload, ...state.notifications] };
     case 'CLEAR_NOTIFICATIONS':
@@ -63,25 +143,23 @@ function appReducer(state, action) {
 export function AppProvider({ children }) {
   const [state, dispatch] = useReducer(appReducer, undefined, loadInitialState);
 
-  /* Hydrate store profile from backend on startup */
+  /* Hydrate authenticated user profile from backend on initial mount */
   useEffect(() => {
+    const token = typeof window !== 'undefined' ? window.localStorage.getItem(TOKEN_KEY) : null;
+    if (!token) return undefined;
     let active = true;
     api.getMe()
       .then((user) => {
         if (!active || !user) return;
         dispatch({
-          type: 'UPDATE_SETTINGS',
-          payload: {
-            shopName: user.store_name || defaultState.shopName,
-            ownerName: user.full_name || defaultState.ownerName,
-            ownerPhone: user.phone || defaultState.ownerPhone,
-            address: user.address || defaultState.address,
-            upiId: user.upi_id || defaultState.upiId,
-          },
+          type: 'LOGIN_SUCCESS',
+          payload: { access_token: token, user },
         });
       })
-      .catch(() => {
-        // Offline mode uses cached localStorage / defaults
+      .catch((err) => {
+        if (active && (err?.status === 401 || err?.status === 404)) {
+          dispatch({ type: 'LOGOUT' });
+        }
       });
     return () => { active = false; };
   }, []);
@@ -93,18 +171,13 @@ export function AppProvider({ children }) {
     document.documentElement.lang = state.language === 'mr' ? 'mr' : state.language;
   }, [state.language]);
 
-  /* Persist UI & store preferences across reloads */
+  /* Persist UI preferences across reloads */
   useEffect(() => {
     try {
       window.localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
           language: state.language,
-          shopName: state.shopName,
-          ownerName: state.ownerName,
-          ownerPhone: state.ownerPhone,
-          address: state.address,
-          upiId: state.upiId,
           deadStockDays: state.deadStockDays,
           expiryWarningDays: state.expiryWarningDays,
           lowStockThreshold: state.lowStockThreshold,
@@ -115,11 +188,6 @@ export function AppProvider({ children }) {
     }
   }, [
     state.language,
-    state.shopName,
-    state.ownerName,
-    state.ownerPhone,
-    state.address,
-    state.upiId,
     state.deadStockDays,
     state.expiryWarningDays,
     state.lowStockThreshold,

@@ -10,6 +10,7 @@ from app.database import get_db
 from app.models import Insight
 from app.schemas import InsightResponse
 from app.services.intelligence import run_intelligence_engine
+from app.auth import get_active_owner_id
 
 router = APIRouter(prefix="/api/v1/insights", tags=["Proactive Insights"])
 
@@ -19,8 +20,9 @@ def get_insights(
     insight_type: Optional[str] = Query(None, description="expiry_risk, dead_stock, cashflow_forecast, smart_reorder, udhaar_risk"),
     severity: Optional[str] = Query(None, description="critical, warning, info, success"),
     db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
 ):
-    query = db.query(Insight).filter(Insight.action_taken == False)
+    query = db.query(Insight).filter(Insight.owner_id == owner_id, Insight.action_taken == False)
     if insight_type:
         query = query.filter(Insight.type == insight_type)
     if severity:
@@ -31,14 +33,21 @@ def get_insights(
 
 
 @router.post("/recalculate", response_model=List[InsightResponse])
-def recalculate_insights(db: Session = Depends(get_db)):
-    insights = run_intelligence_engine(db)
+def recalculate_insights(
+    db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
+):
+    insights = run_intelligence_engine(db, owner_id=owner_id)
     return insights
 
 
 @router.post("/{insight_id}/action", response_model=InsightResponse)
-def take_insight_action(insight_id: int, db: Session = Depends(get_db)):
-    insight = db.query(Insight).filter(Insight.id == insight_id).first()
+def take_insight_action(
+    insight_id: int,
+    db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
+):
+    insight = db.query(Insight).filter(Insight.id == insight_id, Insight.owner_id == owner_id).first()
     if not insight:
         raise HTTPException(status_code=404, detail="Insight not found")
 
@@ -49,8 +58,12 @@ def take_insight_action(insight_id: int, db: Session = Depends(get_db)):
 
 
 @router.delete("/{insight_id}", status_code=status.HTTP_204_NO_CONTENT)
-def dismiss_insight(insight_id: int, db: Session = Depends(get_db)):
-    insight = db.query(Insight).filter(Insight.id == insight_id).first()
+def dismiss_insight(
+    insight_id: int,
+    db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
+):
+    insight = db.query(Insight).filter(Insight.id == insight_id, Insight.owner_id == owner_id).first()
     if not insight:
         raise HTTPException(status_code=404, detail="Insight not found")
 

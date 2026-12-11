@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
   Receipt, Upload, Camera, Check, RotateCcw, Zap, Package, Edit2, AlertCircle,
@@ -7,20 +7,6 @@ import PageWrapper from '../components/layout/PageWrapper';
 import { useApp } from '../context/AppContext';
 import { formatCurrency } from '../utils/formatters';
 import { api } from '../services/api';
-
-const DEMO_RESULT = {
-  supplier: 'Mahalaxmi FMCG Wholesalers Ltd.',
-  billNo: 'INV-2026-4521',
-  billDate: '2026-10-22',
-  items: [
-    { name: 'Parle-G Biscuit', qty: 50, costPrice: 5, total: 250, category: 'Biscuits', unit: 'pkt' },
-    { name: 'Maggi Noodles', qty: 30, costPrice: 12, total: 360, category: 'Instant Food', unit: 'pkt' },
-    { name: 'Kurkure Masala Munch', qty: 40, costPrice: 8, total: 320, category: 'Snacks', unit: 'pkt' },
-    { name: 'Amul Butter (100g)', qty: 20, costPrice: 52, total: 1040, category: 'Dairy', unit: 'pkt' },
-    { name: 'Red Label Tea (250g)', qty: 10, costPrice: 105, total: 1050, category: 'Beverages', unit: 'pkt' },
-  ],
-  totalAmount: 3020,
-};
 
 export default function BillScan() {
   const { state, dispatch } = useApp();
@@ -33,15 +19,23 @@ export default function BillScan() {
   const [saved, setSaved] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
+  const [aiStatus, setAiStatus] = useState(null);
 
   const fileInputRef = useRef(null);
 
-  const runScan = async (file = null) => {
+  useEffect(() => {
+    let active = true;
+    api.getAiStatus().then((data) => { if (active) setAiStatus(data); }).catch(() => { });
+    return () => { active = false; };
+  }, []);
+
+  const runScan = async (file) => {
+    if (!file) return;
     setStep('processing');
     setStatusMsg(null);
     setSaved(false);
     setEditingIdx(null);
-    setSelectedFileName(file ? file.name : 'Sample Wholesaler Bill');
+    setSelectedFileName(file.name);
 
     try {
       const data = await api.scanWholesalerBill(file);
@@ -61,17 +55,11 @@ export default function BillScan() {
         totalAmount: data.total_amount,
       });
       setStep('result');
-    } catch {
-      setTimeout(() => {
-        setResult(DEMO_RESULT);
-        setStep('result');
-        setStatusMsg({
-          type: 'error',
-          text: language === 'hi'
-            ? 'बैकएंड से संपर्क नहीं हुआ। डेमो बिल दिखाया जा रहा है।'
-            : 'Backend unreachable. Showing offline sample bill.',
-        });
-      }, 800);
+    } catch (err) {
+      setResult(null);
+      setStep('upload');
+      setSelectedFileName('');
+      setStatusMsg({ type: 'error', text: `Could not scan this bill: ${err.message}` });
     }
   };
 
@@ -100,6 +88,15 @@ export default function BillScan() {
 
   const handleApplyToInventory = async () => {
     if (!result || result.items.length === 0) return;
+    const missingMrpIdx = result.items.findIndex((it) => Number(it.mrp) <= 0);
+    if (missingMrpIdx >= 0) {
+      setEditingIdx(missingMrpIdx);
+      setStatusMsg({
+        type: 'error',
+        text: `Please enter a valid selling MRP (> ₹0) for "${result.items[missingMrpIdx].name}" before updating inventory.`,
+      });
+      return;
+    }
     setIsUpdating(true);
     setStatusMsg(null);
     try {
@@ -108,7 +105,7 @@ export default function BillScan() {
           product_name: it.name,
           quantity: it.qty,
           cost_price: it.costPrice,
-          mrp: it.mrp || Number((it.costPrice * 1.25).toFixed(2)),
+          mrp: it.mrp,
           category: it.category || 'Grocery',
           unit: it.unit || 'pkt',
         })),
@@ -157,12 +154,19 @@ export default function BillScan() {
         <p className="text-sm text-white/80">
           {language === 'hi' ? 'बिल की फोटो खींचो। स्टॉक और कीमत ऑटो अपडेट' : 'Photo your wholesale bill. Stock and cost prices auto-update'}
         </p>
+        {aiStatus && (
+          <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold text-white">
+            <Zap className="w-3 h-3" />
+            {aiStatus.configured ? `${aiStatus.provider.toUpperCase()} · ${aiStatus.model}` : 'AI scanner key missing'}
+          </p>
+        )}
       </motion.div>
 
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/jpeg,image/png,image/webp"
+        capture="environment"
         className="hidden"
         onChange={handleFileChange}
       />
@@ -193,13 +197,6 @@ export default function BillScan() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => runScan(null)}
-            className="w-full py-2.5 rounded-xl border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 text-xs font-semibold hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors cursor-pointer"
-          >
-          {language === 'hi' ? 'सैंपल होलसेलर बिल टेस्ट करें' : 'Try Sample Wholesaler Bill Demo'}
-          </button>
         </motion.div>
       )}
 
@@ -221,11 +218,10 @@ export default function BillScan() {
       {/* Status notification */}
       {statusMsg && (
         <div
-          className={`p-4 rounded-xl flex items-center gap-3 text-sm ${
-            statusMsg.type === 'success'
-              ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
-              : 'bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400'
-          }`}
+          className={`p-4 rounded-xl flex items-center gap-3 text-sm ${statusMsg.type === 'success'
+            ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+            : 'bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400'
+            }`}
         >
           {statusMsg.type === 'success' ? <Check className="w-5 h-5 shrink-0" /> : <AlertCircle className="w-5 h-5 shrink-0" />}
           <span>{statusMsg.text}</span>
@@ -276,6 +272,7 @@ export default function BillScan() {
                     <th className="text-left px-4 py-2">{language === 'hi' ? 'आइटम' : 'Item'}</th>
                     <th className="text-center px-4 py-2">{language === 'hi' ? 'मात्रा' : 'Qty'}</th>
                     <th className="text-right px-4 py-2">{language === 'hi' ? 'लागत' : 'Cost/Unit'}</th>
+                    <th className="text-right px-4 py-2">MRP</th>
                     <th className="text-right px-4 py-2">{language === 'hi' ? 'कुल' : 'Total'}</th>
                     <th className="px-2"></th>
                   </tr>
@@ -312,6 +309,20 @@ export default function BillScan() {
                           formatCurrency(item.costPrice)
                         )}
                       </td>
+                      <td className="px-4 py-2.5 text-right text-gray-600 dark:text-gray-300">
+                        {editingIdx === i ? (
+                          <input
+                            type="number"
+                            min="0.01"
+                            step="0.5"
+                            value={item.mrp ?? ''}
+                            onChange={(e) => handleItemChange(i, 'mrp', e.target.value)}
+                            className="w-20 text-right rounded-lg border border-blue-300 px-1.5 py-0.5 text-sm bg-white dark:bg-gray-800"
+                          />
+                        ) : (
+                          item.mrp > 0 ? formatCurrency(item.mrp) : 'Add MRP'
+                        )}
+                      </td>
                       <td className="px-4 py-2.5 text-right font-semibold text-gray-800 dark:text-white">{formatCurrency(item.total)}</td>
                       <td className="px-2">
                         {!saved && (
@@ -328,7 +339,7 @@ export default function BillScan() {
                     </motion.tr>
                   ))}
                   <tr className="bg-blue-50/50 dark:bg-blue-900/10">
-                    <td colSpan={3} className="px-4 py-2.5 text-right font-semibold text-gray-600 dark:text-gray-300">{language === 'hi' ? 'कुल राशि' : 'Total'}</td>
+                    <td colSpan={4} className="px-4 py-2.5 text-right font-semibold text-gray-600 dark:text-gray-300">{language === 'hi' ? 'कुल राशि' : 'Total'}</td>
                     <td className="px-4 py-2.5 text-right text-lg font-bold text-blue-600">{formatCurrency(result.totalAmount)}</td>
                     <td></td>
                   </tr>

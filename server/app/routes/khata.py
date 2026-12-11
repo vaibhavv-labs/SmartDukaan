@@ -17,13 +17,14 @@ from app.schemas import (
     KhataTransactionResponse,
 )
 from app.services.intelligence import recalculate_customer_risk, utcnow_naive
+from app.auth import get_active_owner_id
 
 router = APIRouter(prefix="/api/v1/khata", tags=["Khata Book"])
 
 
 @router.get("/summary")
-def get_khata_summary(db: Session = Depends(get_db)):
-    customers = db.query(Customer).all()
+def get_khata_summary(db: Session = Depends(get_db), owner_id: int = Depends(get_active_owner_id)):
+    customers = db.query(Customer).filter(Customer.owner_id == owner_id).all()
     total_pending = sum(c.pending_amount for c in customers)
     high_risk_count = sum(1 for c in customers if c.trust_tier == "High Risk" or c.risk_score >= 75)
     moderate_risk = sum(
@@ -45,11 +46,12 @@ def get_khata_summary(db: Session = Depends(get_db)):
 def get_customers(
     search: Optional[str] = Query(None, description="Search by name or phone"),
     tier: Optional[str] = Query(None, description="Platinum, Good, Moderate, High Risk"),
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=200),
     db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
 ):
-    query = db.query(Customer)
+    query = db.query(Customer).filter(Customer.owner_id == owner_id)
     if search:
         search_fmt = f"%{search.strip()}%"
         query = query.filter((Customer.name.ilike(search_fmt)) | (Customer.phone.ilike(search_fmt)))
@@ -60,19 +62,23 @@ def get_customers(
 
 
 @router.get("/customers/{customer_id}", response_model=CustomerResponse)
-def get_customer(customer_id: int, db: Session = Depends(get_db)):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+def get_customer(customer_id: int, db: Session = Depends(get_db), owner_id: int = Depends(get_active_owner_id)):
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.owner_id == owner_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
     return customer
 
 
 @router.post("/customers", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
-def create_customer(cust_in: CustomerCreate, db: Session = Depends(get_db)):
+def create_customer(cust_in: CustomerCreate, db: Session = Depends(get_db), owner_id: int = Depends(get_active_owner_id)):
+    phone = cust_in.phone.strip()
+    if db.query(Customer).filter(Customer.phone == phone, Customer.owner_id == owner_id).first():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A customer with this phone number already exists")
     now = utcnow_naive()
     customer = Customer(
+        owner_id=owner_id,
         name=cust_in.name.strip(),
-        phone=cust_in.phone.strip(),
+        phone=phone,
         address=cust_in.address,
         pending_amount=cust_in.pending_amount or 0.0,
         credit_limit=cust_in.credit_limit,
@@ -90,12 +96,25 @@ def update_customer(
     customer_id: int,
     cust_in: CustomerUpdate,
     db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.owner_id == owner_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
+    if cust_in.phone is not None:
+        phone = cust_in.phone.strip()
+        duplicate = db.query(Customer).filter(
+            Customer.phone == phone,
+            Customer.owner_id == owner_id,
+            Customer.id != customer_id,
+        ).first()
+        if duplicate:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A customer with this phone number already exists")
+
     for field, val in cust_in.model_dump(exclude_unset=True).items():
+        if field == "phone" and val:
+            val = val.strip()
         setattr(customer, field, val)
     recalculate_customer_risk(customer)
 
@@ -109,8 +128,9 @@ def add_transaction(
     customer_id: int,
     tx_in: KhataTransactionCreate,
     db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
 ):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.owner_id == owner_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
@@ -146,12 +166,12 @@ def add_transaction(
 
 
 @router.post("/customers/{customer_id}/reminder")
-def generate_whatsapp_reminder(customer_id: int, db: Session = Depends(get_db)):
-    customer = db.query(Customer).filter(Customer.id == customer_id).first()
+def generate_whatsapp_reminder(customer_id: int, db: Session = Depends(get_db), owner_id: int = Depends(get_active_owner_id)):
+    customer = db.query(Customer).filter(Customer.id == customer_id, Customer.owner_id == owner_id).first()
     if not customer:
         raise HTTPException(status_code=404, detail="Customer not found")
 
-    owner = db.query(User).first()
+    owner = db.query(User).filter(User.id == owner_id).first()
     store_name = owner.store_name if owner and owner.store_name else "Sharma General Store"
     upi_id = owner.upi_id if owner and owner.upi_id else "rajesh.sharma@okhdfcbank"
 

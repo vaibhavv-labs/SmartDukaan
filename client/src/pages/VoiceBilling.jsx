@@ -30,6 +30,9 @@ export default function VoiceBilling() {
   const [statusMsg, setStatusMsg] = useState(null);
 
   const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const audioStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
 
   const handleProcessVoice = useCallback(async (textToParse) => {
     if (!textToParse || !textToParse.trim()) return;
@@ -39,26 +42,29 @@ export default function VoiceBilling() {
     try {
       const parsedData = await api.parseVoiceBilling(textToParse, language);
       setResult(parsedData);
-    } catch {
-      const lower = textToParse.toLowerCase();
-      setResult({
-        original_text: textToParse,
-        customer_name: lower.includes('rahul') ? 'Rahul Sharma' : lower.includes('sunita') ? 'Sunita Devi' : lower.includes('anjali') ? 'Anjali Gupta' : 'Walk-in Customer',
-        customer_id: lower.includes('rahul') ? 1 : lower.includes('sunita') ? 2 : null,
-        payment_mode: lower.includes('udhaar') ? 'Udhaar' : lower.includes('upi') ? 'UPI' : 'Cash',
-        items: [
-          { product_id: 1, product_name: 'Parle-G Biscuit', quantity: 2, unit: 'pkt', unit_price: 10, subtotal: 20 },
-          { product_id: 11, product_name: 'Fortune Oil (1L)', quantity: 1, unit: 'bottle', unit_price: 170, subtotal: 170 },
-        ],
-        total_amount: 190,
-        confidence_score: 0.94,
-      });
-      setStatusMsg({
-        type: 'error',
-        text: language === 'hi'
-          ? 'बैकएंड से संपर्क नहीं हुआ। ऑफलाइन अनुमान दिखाया जा रहा है।'
-          : 'Backend unreachable. Showing offline fallback estimate.',
-      });
+    } catch (err) {
+      setResult(null);
+      setStatusMsg({ type: 'error', text: `Could not process the voice command: ${err.message}` });
+    } finally {
+      setIsProcessing(false);
+    }
+  }, [language]);
+
+  const handleProcessAudioBlob = useCallback(async (blob) => {
+    if (!blob || blob.size === 0) return;
+    setIsProcessing(true);
+    setStatusMsg(null);
+    setSaved(false);
+    try {
+      const formData = new FormData();
+      formData.append('file', blob, 'voice-order.webm');
+      formData.append('language', language);
+      const parsedData = await api.parseVoiceAudio(formData);
+      if (parsedData?.original_text) setTranscript(parsedData.original_text);
+      setResult(parsedData);
+    } catch (err) {
+      setResult(null);
+      setStatusMsg({ type: 'error', text: `Could not process recorded audio: ${err.message}` });
     } finally {
       setIsProcessing(false);
     }
@@ -115,23 +121,55 @@ export default function VoiceBilling() {
         // Ignore cleanup errors
       }
       recognitionRef.current = null;
+      audioStreamRef.current?.getTracks().forEach((track) => track.stop());
+      audioStreamRef.current = null;
     };
   }, [language, handleProcessVoice]);
 
-  const fallbackVoiceCycle = () => {
-    setIsListening(true);
-    const randomSample = SAMPLE_COMMANDS[Math.floor(Math.random() * SAMPLE_COMMANDS.length)];
-    setTimeout(() => {
-      setIsListening(false);
-      setTranscript(randomSample.text);
-      handleProcessVoice(randomSample.text);
-    }, 1500);
+  const startFallbackRecorder = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setStatusMsg({
+        type: 'error',
+        text: 'Speech recognition is not available in this browser. Use a supported browser or a quick command below.',
+      });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = stream;
+      audioChunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (event) => {
+        if (event.data?.size > 0) audioChunksRef.current.push(event.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        audioStreamRef.current = null;
+        mediaRecorderRef.current = null;
+        const mimeType = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        handleProcessAudioBlob(blob);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsListening(true);
+    } catch {
+      setStatusMsg({
+        type: 'error',
+        text: language === 'hi'
+          ? 'माइक की अनुमति नहीं मिली। नीचे त्वरित उदाहरण आज़माएं।'
+          : 'Microphone access failed. Allow mic access or tap a quick command below.',
+      });
+    }
   };
 
   const handleMicClick = () => {
     if (isListening) {
       if (recognitionRef.current) {
         recognitionRef.current.stop();
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        mediaRecorderRef.current.stop();
       }
       setIsListening(false);
       return;
@@ -146,10 +184,13 @@ export default function VoiceBilling() {
         recognitionRef.current.start();
         setIsListening(true);
       } catch {
-        fallbackVoiceCycle();
+        setStatusMsg({
+          type: 'error',
+          text: 'Speech recognition is busy. Please try again or use a quick command below.',
+        });
       }
     } else {
-      fallbackVoiceCycle();
+      startFallbackRecorder();
     }
   };
 

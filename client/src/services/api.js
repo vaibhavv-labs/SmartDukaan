@@ -3,7 +3,10 @@
  * Connects frontend to the FastAPI + SQLite backend with seamless error handling.
  */
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
+// In local development Vite proxies /api to FastAPI.  In production, set
+// VITE_API_URL to the public backend URL, for example
+// https://smartdukaan-api.onrender.com/api/v1.
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api/v1').trim().replace(/\/+$/, '');
 
 async function request(endpoint, options = {}) {
   const url = `${API_BASE_URL}${endpoint}`;
@@ -32,7 +35,9 @@ async function request(endpoint, options = {}) {
       const msg = Array.isArray(errData.detail)
         ? errData.detail.map((d) => d.msg).join(', ')
         : errData.detail || `HTTP Error ${res.status}`;
-      throw new Error(msg);
+      const error = new Error(msg);
+      error.status = res.status;
+      throw error;
     }
     if (res.status === 204) return null;
     return await res.json();
@@ -57,17 +62,64 @@ function buildUploadBody(fileOrFormData) {
 
 export const api = {
   // 0. Auth & Profile
-  login: (username, password) =>
-    request('/auth/login', { method: 'POST', body: { username, password } }),
-  register: (data) =>
-    request('/auth/register', { method: 'POST', body: data }),
+  login: async (username, password, role = undefined) => {
+    const res = await request('/auth/login', { method: 'POST', body: role ? { username, password, role } : { username, password } });
+    if (res?.access_token) {
+      window.localStorage.setItem('kiranamind_token', res.access_token);
+      if (res.user) window.localStorage.setItem('kiranamind_user', JSON.stringify(res.user));
+    }
+    return res;
+  },
+  register: async (data) => {
+    const res = await request('/auth/register', { method: 'POST', body: data });
+    if (res?.access_token) {
+      window.localStorage.setItem('kiranamind_token', res.access_token);
+      if (res.user) window.localStorage.setItem('kiranamind_user', JSON.stringify(res.user));
+    }
+    return res;
+  },
+  getOtpStatus: () => request('/auth/otp/status'),
+  requestMobileOtp: (phone, role = 'owner') =>
+    request('/auth/otp/request', { method: 'POST', body: { phone, role } }),
+  verifyMobileOtp: async (phone, otp, role = 'owner') => {
+    const res = await request('/auth/otp/verify', { method: 'POST', body: { phone, otp, role } });
+    if (res?.access_token) {
+      window.localStorage.setItem('kiranamind_token', res.access_token);
+      if (res.user) window.localStorage.setItem('kiranamind_user', JSON.stringify(res.user));
+    }
+    return res;
+  },
+  loginWithFirebasePhone: async (idToken, role = 'owner') => {
+    const res = await request('/auth/firebase/phone', {
+      method: 'POST',
+      body: { id_token: idToken, role },
+    });
+    if (res?.access_token) {
+      window.localStorage.setItem('kiranamind_token', res.access_token);
+      if (res.user) window.localStorage.setItem('kiranamind_user', JSON.stringify(res.user));
+    }
+    return res;
+  },
   getMe: () => request('/auth/me'),
+  forgotPassword: (data) => request('/auth/forgot-password', { method: 'POST', body: data }),
+  resetPassword: (currentPassword, newPassword) =>
+    request('/auth/reset-password', {
+      method: 'POST',
+      body: { current_password: currentPassword, new_password: newPassword },
+    }),
+  getAccountSummary: () => request('/auth/account-summary'),
+  deleteAccount: () => request('/auth/account', { method: 'DELETE' }),
   updateProfile: (data) =>
     request('/auth/profile', { method: 'PUT', body: data }),
+  getAdminShopOwners: () => request('/admin/shop-owners'),
+  adminResetOwnerPassword: (ownerId, newPassword) =>
+    request(`/admin/shop-owners/${ownerId}/reset-password`, { method: 'POST', body: { new_password: newPassword } }),
+  adminRemoveShopOwner: (ownerId) => request(`/admin/shop-owners/${ownerId}`, { method: 'DELETE' }),
 
   // 1. Health & Dashboard
   getHealth: () => request('/health'),
   getDashboardStats: () => request('/dashboard/stats'),
+  getSalesForecast: (days = 7) => request(`/dashboard/sales-forecast?days=${days}`),
 
   // 2. Inventory
   getProducts: (params = {}) => {
@@ -99,6 +151,24 @@ export const api = {
   },
   createSale: (saleData) => request('/sales/', { method: 'POST', body: saleData }),
   getSale: (id) => request(`/sales/${id}`),
+  returnSale: (id) => request(`/sales/${id}/return`, { method: 'POST' }),
+
+  // 3b. Supplier purchases / stock inward
+  getSuppliers: () => request('/purchases/suppliers'),
+  createSupplier: (data) => request('/purchases/suppliers', { method: 'POST', body: data }),
+  paySupplierDue: (supplierId, data) => request(`/purchases/suppliers/${supplierId}/pay`, { method: 'POST', body: data }),
+  getPurchases: () => request('/purchases/'),
+  createPurchase: (data) => request('/purchases/', { method: 'POST', body: data }),
+  getExpenses: () => request('/expenses/'),
+  createExpense: (data) => request('/expenses/', { method: 'POST', body: data }),
+  getProfitLoss: () => request('/expenses/report/profit-loss'),
+  exportBackup: () => request('/backup/export'),
+  importBackup: (data) => request('/backup/import', { method: 'POST', body: data }),
+  demoGstDocument: (invoice_no, amount) => request('/demo/gst-document', { method: 'POST', body: { invoice_no, amount } }),
+  demoMessage: (channel, recipient, message) => request('/demo/message', { method: 'POST', body: { channel, recipient, message } }),
+  demoPaymentConfirmation: (invoice_no, amount) => request('/demo/payment-confirmation', { method: 'POST', body: { invoice_no, amount } }),
+  demoBankSync: () => request('/demo/bank-sync', { method: 'POST' }),
+  demoCloudSync: () => request('/demo/cloud-sync', { method: 'POST' }),
 
   // 4. Khata Book & Udhaar
   getKhataSummary: () => request('/khata/summary'),
@@ -130,8 +200,11 @@ export const api = {
   dismissInsight: (id) => request(`/insights/${id}`, { method: 'DELETE' }),
 
   // 6. AI Multi-Modal
+  getAiStatus: () => request('/ai/status'),
   parseVoiceBilling: (audioText, language = 'hinglish') =>
     request('/ai/voice-billing', { method: 'POST', body: { audio_text: audioText, language } }),
+  parseVoiceAudio: (fileOrFormData) =>
+    request('/ai/voice-billing/audio', { method: 'POST', body: buildUploadBody(fileOrFormData) }),
   scanWholesalerBill: (fileOrFormData) =>
     request('/ai/scan-bill', { method: 'POST', body: buildUploadBody(fileOrFormData) }),
   applyScannedBill: (items) =>

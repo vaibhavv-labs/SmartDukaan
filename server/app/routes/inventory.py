@@ -8,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from app.database import get_db
-from app.models import Product
+from app.models import Product, SaleItem
 from app.schemas import ProductCreate, ProductUpdate, ProductResponse
 from app.services.intelligence import utcnow_naive
+from app.auth import get_active_owner_id
 
 router = APIRouter(prefix="/api/v1/inventory", tags=["Inventory"])
 
@@ -34,11 +35,12 @@ def get_products(
     stock_status: Optional[str] = Query(None, description="all, low, out, expiring"),
     sort_by: Optional[str] = Query("name", description="name, stock, sell_price, price, expiry_date, expiry"),
     sort_dir: Optional[str] = Query("asc", description="asc, desc"),
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=200),
     db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
 ):
-    query = db.query(Product)
+    query = db.query(Product).filter(Product.owner_id == owner_id)
 
     if search:
         search_fmt = f"%{search.strip()}%"
@@ -76,8 +78,8 @@ def get_products(
 
 
 @router.get("/summary/stats")
-def get_inventory_stats(db: Session = Depends(get_db)):
-    products = db.query(Product).all()
+def get_inventory_stats(db: Session = Depends(get_db), owner_id: int = Depends(get_active_owner_id)):
+    products = db.query(Product).filter(Product.owner_id == owner_id).all()
     total_products = len(products)
     total_value = sum(p.stock * p.cost_price for p in products)
     low_stock = sum(1 for p in products if 0 < p.stock <= p.min_stock)
@@ -99,18 +101,24 @@ def get_inventory_stats(db: Session = Depends(get_db)):
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
-def get_product(product_id: int, db: Session = Depends(get_db)):
-    product = db.query(Product).filter(Product.id == product_id).first()
+def get_product(product_id: int, db: Session = Depends(get_db), owner_id: int = Depends(get_active_owner_id)):
+    product = db.query(Product).filter(Product.id == product_id, Product.owner_id == owner_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
     return product
 
 
 @router.post("/", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
-def create_product(product_in: ProductCreate, db: Session = Depends(get_db)):
+def create_product(product_in: ProductCreate, db: Session = Depends(get_db), owner_id: int = Depends(get_active_owner_id)):
+    barcode = product_in.barcode.strip() if product_in.barcode else None
+    if barcode and db.query(Product).filter(Product.barcode == barcode, Product.owner_id == owner_id).first():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A product with this barcode already exists")
     now = utcnow_naive()
+    product_data = product_in.model_dump()
+    product_data["barcode"] = barcode
     product = Product(
-        **product_in.model_dump(),
+        **product_data,
+        owner_id=owner_id,
         created_at=now,
         updated_at=now,
     )
@@ -125,12 +133,25 @@ def update_product(
     product_id: int,
     product_in: ProductUpdate,
     db: Session = Depends(get_db),
+    owner_id: int = Depends(get_active_owner_id),
 ):
-    product = db.query(Product).filter(Product.id == product_id).first()
+    product = db.query(Product).filter(Product.id == product_id, Product.owner_id == owner_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
+    requested_barcode = product_in.barcode.strip() if product_in.barcode else None
+    if requested_barcode:
+        duplicate = db.query(Product).filter(
+            Product.barcode == requested_barcode,
+            Product.owner_id == owner_id,
+            Product.id != product_id,
+        ).first()
+        if duplicate:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A product with this barcode already exists")
+
     for field, val in product_in.model_dump(exclude_unset=True).items():
+        if field == "barcode" and val:
+            val = requested_barcode
         setattr(product, field, val)
     product.updated_at = utcnow_naive()
 
@@ -140,10 +161,15 @@ def update_product(
 
 
 @router.delete("/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_product(product_id: int, db: Session = Depends(get_db)):
-    product = db.query(Product).filter(Product.id == product_id).first()
+def delete_product(product_id: int, db: Session = Depends(get_db), owner_id: int = Depends(get_active_owner_id)):
+    product = db.query(Product).filter(Product.id == product_id, Product.owner_id == owner_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
+    if db.query(SaleItem).filter(SaleItem.product_id == product_id).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This product has sale history and cannot be deleted. Set its stock to zero instead.",
+        )
 
     db.delete(product)
     db.commit()

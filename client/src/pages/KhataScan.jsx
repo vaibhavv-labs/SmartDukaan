@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
   Upload, Camera, Check, RotateCcw, Zap, FileText, Edit2, AlertCircle,
@@ -7,15 +7,6 @@ import PageWrapper from '../components/layout/PageWrapper';
 import { useApp } from '../context/AppContext';
 import { api } from '../services/api';
 import { formatCurrency } from '../utils/formatters';
-
-const DEMO_RESULT = {
-  entries: [
-    { customer: 'Rahul Sharma', items: '2kg cheeni + 1 refined oil', amount: 350, type: 'udhaar' },
-    { customer: 'Anjali Gupta', items: 'Masala + Atta bag', amount: 620, type: 'udhaar' },
-    { customer: 'Suresh Bhai', items: 'Purana udhaar jama (Cash)', amount: 500, type: 'paid' },
-    { customer: 'Vikram Singh', items: 'Doodh dahi', amount: 180, type: 'udhaar' },
-  ],
-};
 
 export default function KhataScan() {
   const { state, dispatch } = useApp();
@@ -28,11 +19,19 @@ export default function KhataScan() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [statusMsg, setStatusMsg] = useState(null);
+  const [aiStatus, setAiStatus] = useState(null);
 
   const fileInputRef = useRef(null);
 
-  const runScan = async (file = null) => {
-    setSelectedFileName(file ? file.name : 'Sample Khata Page');
+  useEffect(() => {
+    let active = true;
+    api.getAiStatus().then((data) => { if (active) setAiStatus(data); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const runScan = async (file) => {
+    if (!file) return;
+    setSelectedFileName(file.name);
     setStep('processing');
     setSaved(false);
     setStatusMsg(null);
@@ -48,17 +47,11 @@ export default function KhataScan() {
       }));
       setResult({ entries });
       setStep('result');
-    } catch {
-      setTimeout(() => {
-        setResult({ entries: DEMO_RESULT.entries.map((e) => ({ ...e })) });
-        setStep('result');
-        setStatusMsg({
-          type: 'error',
-          text: language === 'hi'
-            ? 'बैकएंड से संपर्क नहीं हुआ। सैंपल डेटा दिखाया जा रहा है।'
-            : 'Backend unreachable. Showing offline sample Khata entries.',
-        });
-      }, 800);
+    } catch (err) {
+      setResult(null);
+      setStep('upload');
+      setSelectedFileName('');
+      setStatusMsg({ type: 'error', text: `Could not scan this khata page: ${err.message}` });
     }
   };
 
@@ -139,12 +132,19 @@ export default function KhataScan() {
         <p className="text-sm text-white/80">
           {language === 'hi' ? 'फोटो खींचो। AI पढ़ेगा और डिजिटल बनाएगा' : 'Take a photo. AI reads messy handwriting into digital records'}
         </p>
+        {aiStatus && (
+          <p className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-semibold text-white">
+            <Zap className="w-3 h-3" />
+            {aiStatus.configured ? `${aiStatus.provider.toUpperCase()} · ${aiStatus.model}` : 'AI scanner key missing'}
+          </p>
+        )}
       </motion.div>
 
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/jpeg,image/png,image/webp"
+        capture="environment"
         className="hidden"
         onChange={handleFileChange}
       />
@@ -175,13 +175,6 @@ export default function KhataScan() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => runScan(null)}
-            className="w-full py-2.5 rounded-xl border border-amber-200 dark:border-amber-800 text-amber-600 dark:text-amber-400 text-xs font-semibold hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-colors cursor-pointer"
-          >
-            {language === 'hi' ? 'सैंपल खाता पेज टेस्ट करें' : 'Try Sample Khata Sheet Demo'}
-          </button>
         </motion.div>
       )}
 

@@ -7,7 +7,7 @@ Cash-Flow Forecasting, Smart Reorder Suggestions, and Udhaar Risk Scoring.
 from datetime import datetime, date, timedelta, timezone
 from typing import List, Optional
 from sqlalchemy.orm import Session
-from app.models import Product, Customer, Sale, SaleItem, Insight
+from app.models import Product, Customer, Sale, SaleItem, Supplier, Insight
 
 
 def utcnow_naive() -> datetime:
@@ -57,6 +57,7 @@ def get_dead_stock_products(
     products: Optional[List[Product]] = None,
     now: Optional[datetime] = None,
     threshold_days: int = 20,
+    owner_id: Optional[int] = None,
 ) -> List[dict]:
     """Identify slow-moving items with stock > 10 and 0 sales in threshold_days."""
     now = now or utcnow_naive()
@@ -64,14 +65,14 @@ def get_dead_stock_products(
         products = db.query(Product).all()
 
     cutoff = now - timedelta(days=threshold_days)
-    recent_sold_names = {
-        row[0]
-        for row in db.query(SaleItem.product_name)
+    sales_query = (
+        db.query(SaleItem.product_name)
         .join(Sale)
-        .filter(Sale.created_at >= cutoff)
-        .distinct()
-        .all()
-    }
+        .filter(Sale.created_at >= cutoff, Sale.is_returned == False)
+    )
+    if owner_id is not None:
+        sales_query = sales_query.filter(Sale.owner_id == owner_id)
+    recent_sold_names = {row[0] for row in sales_query.distinct().all()}
 
     dead_stock_items = []
     for p in products:
@@ -87,20 +88,27 @@ def get_dead_stock_products(
     return dead_stock_items
 
 
-def run_intelligence_engine(db: Session) -> List[Insight]:
+def run_intelligence_engine(db: Session, owner_id: Optional[int] = None) -> List[Insight]:
     """
     Runs all proactive analysis algorithms across products, sales, and customers.
     Stores and refreshes actionable insights in the database.
     """
-    db.query(Insight).delete()
-    db.commit()
+    # Keep removal and replacement in one transaction. If calculation fails,
+    # the last valid insight set remains available to the store owner.
+    insight_query = db.query(Insight)
+    if owner_id is not None:
+        insight_query = insight_query.filter(Insight.owner_id == owner_id)
+    insight_query.delete(synchronize_session=False)
 
     generated_insights: List[Insight] = []
     now = utcnow_naive()
     today = date.today()
 
     # 1. EXPIRY RISK ALERTS (Ranked by capital-at-risk)
-    products = db.query(Product).all()
+    product_query = db.query(Product)
+    if owner_id is not None:
+        product_query = product_query.filter(Product.owner_id == owner_id)
+    products = product_query.all()
     expiring_products = []
     for p in products:
         if p.expiry_date and p.stock > 0:
@@ -143,6 +151,7 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
             action = "Offer bundle promo: Buy 2 get 10% off"
 
         insight = Insight(
+            owner_id=owner_id,
             type="expiry_risk",
             severity=severity,
             title=title,
@@ -155,11 +164,12 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
         generated_insights.append(insight)
 
     # 2. DEAD STOCK DETECTION (Items unsold for > 20 days with stock > 10)
-    dead_stock_items = get_dead_stock_products(db, products=products, now=now)
+    dead_stock_items = get_dead_stock_products(db, products=products, now=now, owner_id=owner_id)
     for item in dead_stock_items[:3]:
         p = item["product"]
         capital = item["capital"]
         insight = Insight(
+            owner_id=owner_id,
             type="dead_stock",
             severity="warning",
             title=f"Dead Stock: {p.name} has 0 sales in 20+ days",
@@ -178,6 +188,7 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
         reorder_qty = max(20, int(p.min_stock * 3))
         estimated_cost = round(reorder_qty * p.cost_price, 2)
         insight = Insight(
+            owner_id=owner_id,
             type="smart_reorder",
             severity="warning" if p.stock > 0 else "critical",
             title=f"Stock Depleted: {p.name} ({p.stock} {p.unit} left)",
@@ -190,7 +201,10 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
         generated_insights.append(insight)
 
     # 4. UDHAAR (CREDIT) RISK SCORING
-    customers = db.query(Customer).all()
+    customer_query = db.query(Customer)
+    if owner_id is not None:
+        customer_query = customer_query.filter(Customer.owner_id == owner_id)
+    customers = customer_query.all()
     high_risk_customers = []
     total_udhaar = 0.0
 
@@ -204,6 +218,7 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
     for c in high_risk_customers[:3]:
         util_pct = int((c.pending_amount / c.credit_limit) * 100) if c.credit_limit > 0 else 100
         insight = Insight(
+            owner_id=owner_id,
             type="udhaar_risk",
             severity="critical",
             title=f"High Udhaar Risk: {c.name} (₹{c.pending_amount:,.0f})",
@@ -215,18 +230,25 @@ def run_intelligence_engine(db: Session) -> List[Insight]:
         db.add(insight)
         generated_insights.append(insight)
 
-    # 5. CASH-FLOW FORECASTING
-    upcoming_supplier_dues = 14500.0
+    # 5. CASH-FLOW FORECASTING (using real recorded supplier pending dues)
+    supplier_query = db.query(Supplier)
+    if owner_id is not None:
+        supplier_query = supplier_query.filter(Supplier.owner_id == owner_id)
+    upcoming_supplier_dues = round(
+        sum(max(0.0, float(s.pending_amount or 0.0)) for s in supplier_query.all()),
+        2,
+    )
     projected_recovery = total_udhaar * 0.45
-    if projected_recovery < upcoming_supplier_dues:
+    if upcoming_supplier_dues > 0 and projected_recovery < upcoming_supplier_dues:
         shortfall = round(upcoming_supplier_dues - projected_recovery, 2)
         insight = Insight(
+            owner_id=owner_id,
             type="cashflow_forecast",
             severity="info",
             title=f"Weekly Cash-Flow Alert: ₹{shortfall:,.0f} projected shortfall",
-            description=f"Wholesaler delivery due this Friday (₹{upcoming_supplier_dues:,.0f}). Udhaar recovery projection is ₹{round(projected_recovery, 2):,.0f}.",
+            description=f"Pending supplier dues are ₹{upcoming_supplier_dues:,.0f}, while projected Udhaar recovery is ₹{round(projected_recovery, 2):,.0f}.",
             capital_at_risk=shortfall,
-            recommended_action="Target 5 customer collections today to secure cash reserves",
+            recommended_action="Target top overdue customer collections today to cover wholesaler dues",
             created_at=now,
         )
         db.add(insight)

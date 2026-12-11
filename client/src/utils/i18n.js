@@ -26,6 +26,7 @@ const pageTitlesMr = {
   Sales: 'विक्री',
   'Khata Book': 'खातेवही',
   'AI Insights': 'सूचना',
+  'Manual Bill': 'मॅन्युअल बिल',
   'Voice Billing': 'आवाज बिल',
   'Khata Scan': 'खातेवही स्कॅन',
   'Bill Scan': 'बिल स्कॅन',

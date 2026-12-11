@@ -3,7 +3,7 @@ KiranaMind AI — Pydantic Schemas for Request & Response validation
 """
 
 from datetime import datetime, date
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -18,10 +18,11 @@ class UserBase(BaseModel):
     phone: Optional[str] = "9876543210"
     address: Optional[str] = "Shop #4, Main Market, Delhi"
     upi_id: Optional[str] = "rajesh.sharma@okhdfcbank"
+    gstin: Optional[str] = Field(default="", max_length=30)
 
 
 class UserCreate(UserBase):
-    password: str = Field(..., min_length=4, max_length=128)
+    password: str = Field(..., min_length=8, max_length=128)
 
 
 class UserUpdate(BaseModel):
@@ -30,10 +31,12 @@ class UserUpdate(BaseModel):
     phone: Optional[str] = None
     address: Optional[str] = None
     upi_id: Optional[str] = None
+    gstin: Optional[str] = Field(default=None, max_length=30)
 
 
 class UserResponse(UserBase):
     id: int
+    role: str = "owner"
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -51,8 +54,64 @@ class TokenPayload(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=100)
+    password: str = Field(..., min_length=1, max_length=128)
+    role: Optional[str] = None
+
+
+class OtpRequestPayload(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=20)
+    role: Optional[Literal["owner", "admin"]] = "owner"
+
+
+class OtpVerifyPayload(BaseModel):
+    phone: str = Field(..., min_length=10, max_length=20)
+    otp: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    role: Optional[Literal["owner", "admin"]] = "owner"
+
+
+class FirebasePhoneLoginRequest(BaseModel):
+    id_token: str = Field(..., min_length=20, max_length=8192)
+    role: Optional[Literal["owner", "admin"]] = "owner"
+
+
+class ResetPasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class AdminResetPasswordRequest(BaseModel):
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class AdminShopOwnerSummary(BaseModel):
+    id: int
     username: str
-    password: str
+    email: str
+    full_name: Optional[str] = None
+    store_name: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    upi_id: Optional[str] = None
+    gstin: Optional[str] = ""
+    created_at: datetime
+    total_sales: float = 0.0
+    total_orders: int = 0
+    total_debt: float = 0.0
+    customers_count: int = 0
+    products_count: int = 0
+
+
+class AdminOverviewStats(BaseModel):
+    total_owners: int
+    total_sales: float
+    total_debt: float
+    total_orders: int
+
+
+class AdminShopOwnersResponse(BaseModel):
+    summary: AdminOverviewStats
+    shop_owners: List[AdminShopOwnerSummary]
 
 
 # ==========================================
@@ -94,6 +153,77 @@ class ProductResponse(ProductBase):
     created_at: datetime
     updated_at: datetime
 
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SupplierBase(BaseModel):
+    name: str = Field(..., min_length=1, max_length=150)
+    phone: Optional[str] = Field(default=None, max_length=20)
+    gstin: Optional[str] = Field(default=None, max_length=30)
+    address: Optional[str] = Field(default=None, max_length=255)
+
+
+class SupplierCreate(SupplierBase):
+    pass
+
+
+class SupplierResponse(SupplierBase):
+    id: int
+    pending_amount: float
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SupplierPaymentCreate(BaseModel):
+    amount: float = Field(..., gt=0)
+    payment_mode: str = "Cash"
+    note: Optional[str] = Field(default=None, max_length=255)
+
+
+class PurchaseItemCreate(BaseModel):
+    product_id: int
+    quantity: float = Field(..., gt=0)
+    cost_price: float = Field(..., ge=0)
+
+
+class PurchaseItemResponse(PurchaseItemCreate):
+    id: int
+    subtotal: float
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PurchaseCreate(BaseModel):
+    supplier_id: int
+    bill_number: Optional[str] = Field(default=None, max_length=80)
+    payment_mode: str = "Cash"
+    paid_amount: float = Field(default=0.0, ge=0)
+    items: List[PurchaseItemCreate] = Field(..., min_length=1)
+
+
+class PurchaseResponse(BaseModel):
+    id: int
+    supplier_id: int
+    bill_number: Optional[str] = None
+    total_amount: float
+    paid_amount: float
+    due_amount: float
+    payment_mode: str
+    created_at: datetime
+    items: List[PurchaseItemResponse] = Field(default_factory=list)
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ExpenseCreate(BaseModel):
+    category: str = Field(..., min_length=1, max_length=80)
+    amount: float = Field(..., gt=0)
+    payment_mode: str = "Cash"
+    note: Optional[str] = Field(default=None, max_length=255)
+    expense_date: Optional[date] = None
+
+
+class ExpenseResponse(ExpenseCreate):
+    id: int
+    created_at: datetime
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -145,7 +275,7 @@ class CustomerResponse(CustomerBase):
     trust_tier: str
     last_payment_date: Optional[datetime] = None
     created_at: datetime
-    transactions: List[KhataTransactionResponse] = []
+    transactions: List[KhataTransactionResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -174,12 +304,26 @@ class SaleItemResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class SalePaymentCreate(BaseModel):
+    mode: str
+    amount: float = Field(..., gt=0)
+
+
+class SalePaymentResponse(SalePaymentCreate):
+    id: int
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class SaleCreate(BaseModel):
     customer_id: Optional[int] = None
     customer_name: Optional[str] = "Walk-in Customer"
     payment_mode: str = "Cash"  # "Cash", "UPI", "Udhaar"
     items: List[SaleItemCreate] = Field(..., min_length=1)
     total_amount: float = Field(..., ge=0)
+    discount_amount: float = Field(default=0.0, ge=0)
+    round_off_amount: float = Field(default=0.0, ge=-1, le=1)
+    payments: List[SalePaymentCreate] = Field(default_factory=list, max_length=3)
     notes: Optional[str] = None
 
 
@@ -189,11 +333,17 @@ class SaleResponse(BaseModel):
     customer_id: Optional[int] = None
     customer_name: Optional[str] = None
     total_amount: float
+    subtotal_amount: float = 0.0
+    discount_amount: float = 0.0
+    round_off_amount: float = 0.0
     payment_mode: str
     items_count: int
     notes: Optional[str] = None
+    is_returned: bool = False
+    returned_at: Optional[datetime] = None
     created_at: datetime
-    items: List[SaleItemResponse] = []
+    items: List[SaleItemResponse] = Field(default_factory=list)
+    payments: List[SalePaymentResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -219,7 +369,7 @@ class InsightResponse(BaseModel):
 # AI / MULTI-MODAL SCHEMAS
 # ==========================================
 class VoiceParseRequest(BaseModel):
-    audio_text: str  # e.g. "Rahul ko 2 Parle-G aur 1kg chawal udhaar"
+    audio_text: str = Field(..., min_length=1, max_length=2_000)  # e.g. "Rahul ko 2 Parle-G aur 1kg chawal udhaar"
     language: Optional[str] = "hinglish"
 
 
@@ -237,18 +387,18 @@ class VoiceParseResponse(BaseModel):
     customer_name: Optional[str] = None
     customer_id: Optional[int] = None
     payment_mode: str = "Cash"  # "Cash", "UPI", "Udhaar"
-    items: List[ParsedVoiceItem] = []
+    items: List[ParsedVoiceItem] = Field(default_factory=list)
     total_amount: float = 0.0
     confidence_score: float = 0.95
 
 
 class BillScanItem(BaseModel):
     product_name: str
-    quantity: float
+    quantity: float = Field(..., ge=0)
     unit: str
-    cost_price: float
-    mrp: float
-    total: float
+    cost_price: float = Field(..., ge=0)
+    mrp: float = Field(..., ge=0)
+    total: float = Field(..., ge=0)
     category: str
 
 
@@ -258,14 +408,14 @@ class BillScanResponse(BaseModel):
     bill_date: str
     items: List[BillScanItem]
     total_amount: float
-    status: str = "success"
+    status: Literal["success", "needs_review"] = "success"
 
 
 class ApplyBillItem(BaseModel):
     product_name: str = Field(..., min_length=1)
     quantity: float = Field(..., gt=0)
     cost_price: float = Field(default=0.0, ge=0)
-    mrp: Optional[float] = Field(default=None, ge=0)
+    mrp: float = Field(..., gt=0)
     category: Optional[str] = "Grocery"
     unit: Optional[str] = "pkt"
 
@@ -278,14 +428,14 @@ class KhataScanEntry(BaseModel):
     customer_name: str = Field(..., min_length=1)
     amount: float = Field(..., gt=0)
     note: Optional[str] = ""
-    type: str = "GIVEN"  # "GIVEN" or "RECEIVED"
+    type: Literal["GIVEN", "RECEIVED"] = "GIVEN"
 
 
 class KhataScanResponse(BaseModel):
     entries: List[KhataScanEntry]
     total_given: float
     total_received: float
-    status: str = "success"
+    status: Literal["success", "needs_review"] = "success"
 
 
 class ApplyKhataRequest(BaseModel):
@@ -293,14 +443,23 @@ class ApplyKhataRequest(BaseModel):
 
 
 class AIChatRequest(BaseModel):
-    message: str
-    conversation_history: Optional[List[Dict[str, str]]] = []
+    message: str = Field(..., min_length=1, max_length=2_000)
+    conversation_history: Optional[List[Dict[str, str]]] = Field(default_factory=list, max_length=30)
 
 
 class AIChatResponse(BaseModel):
     reply: str
-    suggested_actions: Optional[List[str]] = []
+    suggested_actions: Optional[List[str]] = Field(default_factory=list)
     data_snapshot: Optional[Dict[str, Any]] = None
+
+
+class AIStatusResponse(BaseModel):
+    provider: Literal["gemini", "ollama"]
+    model: str
+    local: bool
+    configured: bool
+    runtime_available: bool
+    model_available: Optional[bool] = None
 
 
 # ==========================================
@@ -320,5 +479,5 @@ class DashboardStats(BaseModel):
     expiring_soon_count: int
     weekly_sales_chart: List[Dict[str, Any]]
     top_selling_products: List[Dict[str, Any]]
-    payment_split: List[Dict[str, Any]] = []
+    payment_split: List[Dict[str, Any]] = Field(default_factory=list)
     recent_transactions: List[Dict[str, Any]]
