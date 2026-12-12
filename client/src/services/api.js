@@ -7,6 +7,19 @@
 // VITE_API_URL to the public backend URL, for example
 // https://smartdukaan-api.onrender.com/api/v1.
 const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api/v1').trim().replace(/\/+$/, '');
+const AUTH_EXPIRED_EVENT = 'kiranamind:auth-expired';
+
+function clearExpiredSession() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem('kiranamind_token');
+    window.localStorage.removeItem('kiranamind_user');
+    window.localStorage.removeItem('kiranamind_logged_out');
+    window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+  } catch {
+    // The original API error is still returned if browser storage is unavailable.
+  }
+}
 
 async function request(endpoint, options = {}) {
   const url = `${API_BASE_URL}${endpoint}`;
@@ -37,6 +50,13 @@ async function request(endpoint, options = {}) {
         : errData.detail || `HTTP Error ${res.status}`;
       const error = new Error(msg);
       error.status = res.status;
+      // A stale token must not leave the user on a protected screen where an
+      // image scan appears to fail for an AI reason. The app context receives
+      // this event and sends the user back through normal sign-in.
+      if (res.status === 401 && !endpoint.startsWith('/auth/login') && !endpoint.startsWith('/auth/register')) {
+        clearExpiredSession();
+        error.isAuthExpired = true;
+      }
       throw error;
     }
     if (res.status === 204) return null;

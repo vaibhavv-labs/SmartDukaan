@@ -110,6 +110,27 @@ function appReducer(state, action) {
         gstin: '',
         notifications: [],
       };
+    case 'SESSION_EXPIRED':
+      // Unlike a deliberate logout, an expired token should let the user sign
+      // in again normally and should not permanently suppress dev demo mode.
+      persistAuth(null, null, false);
+      try {
+        window.localStorage.removeItem(LOGGED_OUT_KEY);
+      } catch {
+        // Ignore unavailable browser storage.
+      }
+      return {
+        ...state,
+        authToken: null,
+        currentUser: null,
+        shopName: '',
+        ownerName: '',
+        ownerPhone: '',
+        address: '',
+        upiId: '',
+        gstin: '',
+        notifications: [],
+      };
     case 'UPDATE_SETTINGS': {
       const nextUser = state.currentUser
         ? {
@@ -158,10 +179,17 @@ export function AppProvider({ children }) {
       })
       .catch((err) => {
         if (active && (err?.status === 401 || err?.status === 404)) {
-          dispatch({ type: 'LOGOUT' });
+          dispatch({ type: 'SESSION_EXPIRED' });
         }
       });
     return () => { active = false; };
+  }, []);
+
+  /* All authenticated API calls share this safe expired-session path. */
+  useEffect(() => {
+    const handleExpiredSession = () => dispatch({ type: 'SESSION_EXPIRED' });
+    window.addEventListener('kiranamind:auth-expired', handleExpiredSession);
+    return () => window.removeEventListener('kiranamind:auth-expired', handleExpiredSession);
   }, []);
 
   /* This product uses one deliberate light theme for readability in a busy shop. */

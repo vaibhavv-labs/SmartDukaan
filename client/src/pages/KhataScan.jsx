@@ -51,7 +51,12 @@ export default function KhataScan() {
       setResult(null);
       setStep('upload');
       setSelectedFileName('');
-      setStatusMsg({ type: 'error', text: `Could not scan this khata page: ${err.message}` });
+      setStatusMsg({
+        type: 'error',
+        text: err?.status === 401
+          ? 'Your session has expired. Please sign in again, then scan the Khata page.'
+          : `Could not scan this khata page: ${err.message}`,
+      });
     }
   };
 
@@ -105,7 +110,9 @@ export default function KhataScan() {
     } catch (err) {
       setStatusMsg({
         type: 'error',
-        text: `Failed to save Khata entries: ${err.message}`,
+        text: err?.status === 401
+          ? 'Your session has expired. Please sign in again before saving Khata entries.'
+          : `Failed to save Khata entries: ${err.message}`,
       });
     } finally {
       setSaving(false);

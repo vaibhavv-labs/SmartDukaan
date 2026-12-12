@@ -59,7 +59,12 @@ export default function BillScan() {
       setResult(null);
       setStep('upload');
       setSelectedFileName('');
-      setStatusMsg({ type: 'error', text: `Could not scan this bill: ${err.message}` });
+      setStatusMsg({
+        type: 'error',
+        text: err?.status === 401
+          ? 'Your session has expired. Please sign in again, then scan the supplier bill.'
+          : `Could not scan this bill: ${err.message}`,
+      });
     }
   };
 
